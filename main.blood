@@ -1,0 +1,2737 @@
+namespace blood_sample
+
+// PureMac: a macOS cleaner-style desktop sample built with Blood's native
+// `ui` package (GPU windows, SF Symbols, native file panels via
+// `ui.desktop`). All data shown is sample data; the state machine behind
+// every page is real and unit-tested through the pure `apply` reducer.
+
+const TOTAL_DISK_GB: u64 = 512
+
+const APP_NAMES: [str; 8] = [
+    "Slack", "Zoom", "Spotify", "Dropbox", "CleanShot", "Bartender", "Notion", "Raycast"
+]
+const APP_INITIALS: [str; 8] = ["S", "Z", "S", "D", "C", "B", "N", "R"]
+const APP_SIZES_MB: [u64; 8] = [412, 238, 520, 180, 96, 24, 310, 88]
+const APP_VERSIONS: [str; 8] = [
+    "4.38.0", "6.1.2", "1.2.61", "201.4", "4.8.0", "5.1.0", "0.120.0", "1.62.0"
+]
+const APP_NEW_VERSIONS: [str; 8] = [
+    "4.39.1", "6.2.0", "1.2.62", "202.0", "4.9.0", "5.2.0", "0.121.0", "1.63.0"
+]
+
+const CLEAN_NAMES: [str; 5] = [
+    "System Junk", "User Cache", "Trash Bins", "Large & Old Files", "AI App Logs"
+]
+const CLEAN_SIZES_GB: [u64; 5] = [6, 2, 4, 3, 5]
+
+const DEV_NAMES: [str; 4] = [
+    "DerivedData", "Archives", "Simulator caches", "Simulator runtimes"
+]
+const DEV_SIZES_GB: [u64; 4] = [8, 4, 3, 5]
+
+const SCAN_AREAS: [str; 11] = [
+    "System Junk", "User Cache", "AI Apps", "Mail Files", "Trash Bins",
+    "Large & Old Files", "Xcode Junk", "Brew Cache", "Node Cache",
+    "Dev Tool Caches", "Docker Cache"
+]
+
+const SPACE_NAMES: [str; 7] = [
+    "Applications", "Library", "Documents", "Downloads", "Developer", "Pictures", "Movies"
+]
+const SPACE_SIZES_GB: [u64; 7] = [86, 124, 58, 34, 72, 21, 18]
+
+const DUPE_NAMES: [str; 3] = [
+    "Screenshot 2026-12-24.png", "Invoice_December.pdf", "IMG_4021.jpg"
+]
+const DUPE_SIZES_MB: [u64; 6] = [8, 8, 3, 3, 12, 6]
+
+const PHOTO_NAMES: [str; 6] = [
+    "IMG_4021.jpg", "IMG_4022.jpg", "IMG_4023.jpg",
+    "IMG_4024.jpg", "IMG_4025.jpg", "IMG_4026.jpg"
+]
+const PHOTO_SIZES_MB: [u64; 6] = [4, 4, 5, 3, 6, 5]
+const PHOTO_SIMILAR: [u64; 6] = [98, 96, 94, 97, 95, 93]
+
+const FEATURE_NAMES: [str; 6] = [
+    "Siri", "Apple Intelligence", "Image Playground & Genmoji",
+    "Writing Assistance", "ChatGPT & intelligence extensions",
+    "Notification summaries"
+]
+const STARTUP_NAMES: [str; 4] = [
+    "Agent Monitor", "CleanShot Helper", "Raycast Login", "Dropbox Sync"
+]
+const CPU_PCTS: [u64; 4] = [18, 12, 7, 4]
+const CPU_HISTORY: [u64; 24] = [
+    22, 31, 26, 38, 29, 42, 35, 28, 44, 37, 30, 48,
+    41, 33, 27, 39, 52, 44, 36, 29, 41, 34, 47, 38
+]
+const MEM_HISTORY: [u64; 24] = [
+    58, 61, 59, 64, 62, 66, 63, 60, 65, 67, 64, 69,
+    66, 62, 60, 64, 68, 65, 61, 59, 63, 66, 62, 64
+]
+
+@derive(Copy, Eq)
+pub enum Page {
+    Overview,
+    Protection,
+    Performance,
+    AppleFeatures,
+    Uninstaller,
+    AppUpdates,
+    Leftovers,
+    SpaceExplorer,
+    DuplicateFinder,
+    SimilarPhotos,
+    Cleanup,
+    DeveloperCleanup,
+    Settings
+}
+
+@derive(Eq)
+pub enum Msg {
+    Select(Page),
+    GoBack,
+    ToggleGroup(u64),
+    ToggleFinder,
+    FinderQueryChanged(str),
+    FinderSelect(Page),
+    FinderOpen,
+    OpenSafariGuide,
+    OpenChromeGuide,
+    StartScan,
+    ScanTick,
+    CleanSmart,
+    ToggleScope,
+    RefreshStorage,
+    StopScan,
+    SetAppearance(u64),
+    ToggleAnimateTransitions,
+    ToggleLaunchAtLogin,
+    PickAccent(u64),
+    ToggleReduceMotion,
+    ToggleNotifications,
+    ToggleSounds,
+    NameChanged(str),
+    VolumeChanged(f32),
+    StartProtectionScan,
+    ProtectionTick,
+    FreeMemory,
+    RefreshPerformance,
+    TogglePerfApps,
+    TogglePerfStartup,
+    DeleteSnapshot(u64),
+    OpenActivityMonitor,
+    OpenTimeMachineSettings,
+    ToggleStartup(u64),
+    ToggleFeature(u64),
+    SetAppleTab(u64),
+    FeatureQueryChanged(str),
+    ToggleAppPick(u64),
+    RemovePickedApps,
+    UpdateApp(u64),
+    UpdateAllApps,
+    SelectLeftoverApp(u64),
+    ToggleLeftoverPick(u64),
+    RemoveLeftovers,
+    SelectSpace(u64),
+    RevealSpace,
+    SpaceQueryChanged(str),
+    ToggleSpaceChanges,
+    RescanSpace,
+    ToggleDupePick(u64),
+    RemoveDupes,
+    TogglePhotoPick(u64),
+    RevealPhotos,
+    ToggleCleanPick(u64),
+    CleanSelected,
+    ToggleDevPick(u64),
+    CleanDevSelected,
+    OpenAppStore,
+    DismissStatus,
+    Quit
+}
+
+pub struct State {
+    pub page: Page = .Overview
+    pub history: [u64; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    pub history_len: u64 = 0
+    pub appearance_mode: u64 = 0
+    pub accent: u64 = 0
+    pub reduce_motion: bool = false
+    pub animate_transitions: bool = true
+    pub launch_at_login: bool = false
+    pub notifications: bool = true
+    pub sounds: bool = false
+    pub name: str = "My Mac"
+    pub volume: f32 = 0.6
+    pub available_gb: u64 = 96
+    pub groups_collapsed: [bool; 3] = [false, false, false]
+    pub show_finder: bool = false
+    pub finder_query: str = ""
+    pub finder_page: Page = .Overview
+    pub scan_active: bool = false
+    pub scan_progress: f32 = 0.0
+    pub scan_done: bool = false
+    pub scope_expanded: bool = false
+    pub monitor_tick: u64 = 0
+    pub perf_apps_expanded: bool = false
+    pub perf_startup_expanded: bool = false
+    pub snapshot_deleted: [bool; 3] = [false, false, false]
+    pub feature_expanded: [bool; 6] = [false, false, false, false, false, false]
+    pub apple_tab: u64 = 0
+    pub feature_query: str = ""
+    pub space_query: str = ""
+    pub space_changes_only: bool = false
+    pub space_rescans: u64 = 0
+    pub protection_scanning: bool = false
+    pub protection_progress: f32 = 0.0
+    pub protection_done: bool = false
+    pub memory_used_pct: u64 = 82
+    pub startup_items: [bool; 4] = [true, true, false, true]
+    pub removed_apps: [bool; 8] = [false, false, false, false, false, false, false, false]
+    pub picked_apps: [bool; 8] = [false, false, false, false, false, false, false, false]
+    pub updates_done: [bool; 8] = [false, false, true, false, false, true, false, false]
+    pub leftover_app: u64 = 0
+    pub leftover_picked: [bool; 4] = [true, true, false, false]
+    pub leftovers_cleaned: [bool; 8] = [false, false, false, false, false, false, false, false]
+    pub space_selected: u64 = 0
+    pub dupe_picked: [bool; 6] = [false, false, false, false, false, false]
+    pub dupe_removed: [bool; 6] = [false, false, false, false, false, false]
+    pub photo_picked: [bool; 6] = [false, false, false, false, false, false]
+    pub photo_removed: [bool; 6] = [false, false, false, false, false, false]
+    pub clean_picked: [bool; 5] = [true, false, false, false, false]
+    pub clean_done: [bool; 5] = [false, false, false, false, false]
+    pub dev_picked: [bool; 4] = [false, false, false, false]
+    pub dev_done: [bool; 4] = [false, false, false, false]
+    pub status: str = ""
+}
+
+priv fn accent_color(index: u64) -> ui.Color {
+    if index == 1 {
+        ui.Color { r: 0.55, g: 0.25, b: 0.95, a: 1.0 }
+    } else if index == 2 {
+        ui.Color { r: 1.0, g: 0.3, b: 0.55, a: 1.0 }
+    } else if index == 3 {
+        ui.Color { r: 1.0, g: 0.55, b: 0.1, a: 1.0 }
+    } else {
+        ui.Color { r: 0.1, g: 0.4, b: 1.0, a: 1.0 }
+    }
+}
+
+priv fn theme_of(s: State) -> ui.tokens.Theme {
+    if s.appearance_mode == 1 { .Light } else { .Dark }
+}
+
+priv fn palette(s: State) -> ui.Theme {
+    if s.appearance_mode == 1 { ui.Theme.light() } else { ui.Theme.dark() }
+}
+
+priv fn white() -> ui.Color {
+    ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+}
+
+priv fn purgeable_gb(s: State) -> u64 {
+    let total: u64 = 0
+    for i in 0..5u64 {
+        if !s.clean_done[i] { total += CLEAN_SIZES_GB[i] }
+    }
+    for i in 0..4u64 {
+        if !s.dev_done[i] { total += DEV_SIZES_GB[i] }
+    }
+    total
+}
+
+priv fn reclaimable_items(s: State) -> u64 {
+    let n: u64 = 0
+    for i in 0..5u64 {
+        if !s.clean_done[i] { n += 1 }
+    }
+    for i in 0..4u64 {
+        if !s.dev_done[i] { n += 1 }
+    }
+    n
+}
+
+priv fn apps_remaining(s: State) -> u64 {
+    let n: u64 = 0
+    for i in 0..8u64 {
+        if !s.removed_apps[i] { n += 1 }
+    }
+    n
+}
+
+priv fn apps_picked_count(s: State) -> u64 {
+    let n: u64 = 0
+    for i in 0..8u64 {
+        if s.picked_apps[i] && !s.removed_apps[i] { n += 1 }
+    }
+    n
+}
+
+priv fn updates_pending(s: State) -> u64 {
+    let n: u64 = 0
+    for i in 0..8u64 {
+        if !s.updates_done[i] && !s.removed_apps[i] { n += 1 }
+    }
+    n
+}
+
+priv fn clean_all(mut s: State) {
+    for i in 0..5u64 {
+        if !s.clean_done[i] {
+            s.clean_done[i] = true
+            s.available_gb += CLEAN_SIZES_GB[i]
+            s.clean_picked[i] = false
+        }
+    }
+    for i in 0..4u64 {
+        if !s.dev_done[i] {
+            s.dev_done[i] = true
+            s.available_gb += DEV_SIZES_GB[i]
+            s.dev_picked[i] = false
+        }
+    }
+}
+
+priv fn apply(mut s: State, move msg: Msg) {
+    match move msg {
+        .Select(page) => {
+            if page != s.page {
+                if s.history_len < 16 {
+                    s.history[s.history_len] = page_ix(s.page)
+                    s.history_len += 1
+                }
+                s.page = page
+            }
+        }
+        .GoBack => {
+            if s.history_len > 0 {
+                s.history_len -= 1
+                s.page = page_from_ix(s.history[s.history_len])
+            }
+        }
+        .ToggleGroup(i) => { s.groups_collapsed[i] = !s.groups_collapsed[i] }
+        .ToggleFinder => {
+            s.show_finder = !s.show_finder
+            if s.show_finder {
+                s.finder_page = s.page
+            } else {
+                s.finder_query = ""
+            }
+        }
+        .FinderQueryChanged(text) => { s.finder_query = text }
+        .FinderSelect(page) => { s.finder_page = page }
+        .FinderOpen => {
+            if s.finder_page != s.page {
+                if s.history_len < 16 {
+                    s.history[s.history_len] = page_ix(s.page)
+                    s.history_len += 1
+                }
+                s.page = s.finder_page
+            }
+            s.show_finder = false
+            s.finder_query = ""
+        }
+        .OpenSafariGuide => ()
+        .OpenChromeGuide => ()
+        .StartScan => {
+            s.scan_active = true
+            s.scan_progress = 0.0
+            s.scan_done = false
+            s.status = ""
+        }
+        .ScanTick => {
+            if s.scan_active {
+                s.scan_progress += 0.16
+                if s.scan_progress >= 1.0 {
+                    s.scan_progress = 1.0
+                    s.scan_active = false
+                    s.scan_done = true
+                    s.status = "Smart Scan complete."
+                }
+            }
+        }
+        .CleanSmart => {
+            let reclaimed: u64 = purgeable_gb(s)
+            clean_all(mut s)
+            if reclaimed > 0 {
+                s.status = "Smart Clean complete. Reclaimed ${reclaimed} GB."
+            }
+        }
+        .StopScan => {
+            if s.scan_active {
+                s.scan_active = false
+                s.scan_done = true
+                s.status = "Scan stopped. Completed results kept."
+            }
+        }
+        .ToggleScope => { s.scope_expanded = !s.scope_expanded }
+        .RefreshStorage => { s.status = "Storage information refreshed." }
+        .SetAppearance(mode) => { s.appearance_mode = mode }
+        .ToggleAnimateTransitions => { s.animate_transitions = !s.animate_transitions }
+        .ToggleLaunchAtLogin => { s.launch_at_login = !s.launch_at_login }
+        .PickAccent(i) => { s.accent = i }
+        .ToggleReduceMotion => { s.reduce_motion = !s.reduce_motion }
+        .ToggleNotifications => { s.notifications = !s.notifications }
+        .ToggleSounds => { s.sounds = !s.sounds }
+        .NameChanged(text) => { s.name = text }
+        .VolumeChanged(x) => {
+            s.volume = ui.kit.slider_clamp(x, ui.kit.SliderSpec { min: 0.0, max: 1.0, step: 0.0, width: 300.0 })
+        }
+        .StartProtectionScan => {
+            s.protection_scanning = true
+            s.protection_progress = 0.0
+            s.protection_done = false
+            s.status = ""
+        }
+        .ProtectionTick => {
+            if s.protection_scanning {
+                s.protection_progress += 0.2
+                if s.protection_progress >= 1.0 {
+                    s.protection_progress = 1.0
+                    s.protection_scanning = false
+                    s.protection_done = true
+                    s.status = "Audit complete. 5 checks passed."
+                }
+            }
+        }
+        .TogglePerfApps => { s.perf_apps_expanded = !s.perf_apps_expanded }
+        .TogglePerfStartup => { s.perf_startup_expanded = !s.perf_startup_expanded }
+        .DeleteSnapshot(i) => {
+            s.snapshot_deleted[i] = true
+            s.status = "Local snapshot deleted."
+        }
+        .OpenActivityMonitor => ()
+        .OpenTimeMachineSettings => ()
+        .FreeMemory => {
+            s.memory_used_pct = 46
+            s.status = "Memory freed."
+        }
+        .RefreshPerformance => {
+            if s.memory_used_pct == 82 {
+                s.memory_used_pct = 64
+            } else if s.memory_used_pct == 64 {
+                s.memory_used_pct = 91
+            } else if s.memory_used_pct == 91 {
+                s.memory_used_pct = 58
+            } else {
+                s.memory_used_pct = 82
+            }
+            s.monitor_tick += 1
+            s.status = "Performance refreshed."
+        }
+        .ToggleStartup(i) => { s.startup_items[i] = !s.startup_items[i] }
+        .ToggleFeature(i) => { s.feature_expanded[i] = !s.feature_expanded[i] }
+        .SetAppleTab(tab) => { s.apple_tab = tab }
+        .FeatureQueryChanged(text) => { s.feature_query = text }
+        .ToggleAppPick(i) => {
+            if !s.removed_apps[i] { s.picked_apps[i] = !s.picked_apps[i] }
+        }
+        .RemovePickedApps => {
+            let n: u64 = 0
+            for i in 0..8u64 {
+                if s.picked_apps[i] && !s.removed_apps[i] {
+                    s.removed_apps[i] = true
+                    s.picked_apps[i] = false
+                    n += 1
+                }
+            }
+            if n > 0 { s.status = "Removed ${n} app(s) and their files." }
+        }
+        .UpdateApp(i) => {
+            let app_name: str = APP_NAMES[i]
+            s.updates_done[i] = true
+            s.status = "${app_name} is up to date."
+        }
+        .UpdateAllApps => {
+            for i in 0..8u64 { s.updates_done[i] = true }
+            s.status = "All apps are up to date."
+        }
+        .SelectLeftoverApp(i) => { s.leftover_app = i }
+        .ToggleLeftoverPick(j) => { s.leftover_picked[j] = !s.leftover_picked[j] }
+        .RemoveLeftovers => {
+            let app_name: str = APP_NAMES[s.leftover_app]
+            s.leftovers_cleaned[s.leftover_app] = true
+            for j in 0..4u64 { s.leftover_picked[j] = false }
+            s.status = "Leftovers removed for ${app_name}."
+        }
+        .SelectSpace(i) => { s.space_selected = i }
+        .RevealSpace => ()
+        .OpenAppStore => ()
+        .SpaceQueryChanged(text) => { s.space_query = text }
+        .ToggleSpaceChanges => { s.space_changes_only = !s.space_changes_only }
+        .RescanSpace => {
+            s.space_rescans += 1
+            s.status = "Rescanned. Sizes compared with the previous scan."
+        }
+        .ToggleDupePick(d) => {
+            if !s.dupe_removed[d] { s.dupe_picked[d] = !s.dupe_picked[d] }
+        }
+        .RemoveDupes => {
+            let mb: u64 = 0
+            for d in 0..6u64 {
+                if s.dupe_picked[d] && !s.dupe_removed[d] {
+                    s.dupe_removed[d] = true
+                    s.dupe_picked[d] = false
+                    mb += DUPE_SIZES_MB[d]
+                }
+            }
+            if mb > 0 { s.status = "Removed duplicates. Reclaimed ${mb} MB." }
+        }
+        .TogglePhotoPick(i) => {
+            if !s.photo_removed[i] { s.photo_picked[i] = !s.photo_picked[i] }
+        }
+        .RevealPhotos => ()
+        .ToggleCleanPick(i) => {
+            if !s.clean_done[i] { s.clean_picked[i] = !s.clean_picked[i] }
+        }
+        .CleanSelected => {
+            let gb: u64 = 0
+            for i in 0..5u64 {
+                if s.clean_picked[i] && !s.clean_done[i] {
+                    s.clean_done[i] = true
+                    s.clean_picked[i] = false
+                    s.available_gb += CLEAN_SIZES_GB[i]
+                    gb += CLEAN_SIZES_GB[i]
+                }
+            }
+            if gb > 0 { s.status = "Cleaned. Reclaimed ${gb} GB." }
+        }
+        .ToggleDevPick(i) => {
+            if !s.dev_done[i] { s.dev_picked[i] = !s.dev_picked[i] }
+        }
+        .CleanDevSelected => {
+            let gb: u64 = 0
+            for i in 0..4u64 {
+                if s.dev_picked[i] && !s.dev_done[i] {
+                    s.dev_done[i] = true
+                    s.dev_picked[i] = false
+                    s.available_gb += DEV_SIZES_GB[i]
+                    gb += DEV_SIZES_GB[i]
+                }
+            }
+            if gb > 0 { s.status = "Developer cleanup complete. Reclaimed ${gb} GB." }
+        }
+        .DismissStatus => { s.status = "" }
+        .Quit => ()
+    }
+}
+
+priv fn space_path(i: u64) -> str {
+    if i == 1 {
+        "/Users/erlangga/Library"
+    } else if i == 2 {
+        "/Users/erlangga/Documents"
+    } else if i == 3 {
+        "/Users/erlangga/Downloads"
+    } else if i == 4 {
+        "/Users/erlangga/Developer"
+    } else if i == 5 {
+        "/Users/erlangga/Pictures"
+    } else if i == 6 {
+        "/Users/erlangga/Movies"
+    } else {
+        "/Applications"
+    }
+}
+
+priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { ui.desktop.Host } {
+    match move msg {
+        .StartScan => {
+            apply(mut s, .StartScan)
+            cmds.after(std.time.millis(140), .ScanTick)
+        }
+        .ScanTick => {
+            apply(mut s, .ScanTick)
+            if s.scan_active { cmds.after(std.time.millis(140), .ScanTick) }
+        }
+        .StartProtectionScan => {
+            apply(mut s, .StartProtectionScan)
+            cmds.after(std.time.millis(160), .ProtectionTick)
+        }
+        .ProtectionTick => {
+            apply(mut s, .ProtectionTick)
+            if s.protection_scanning { cmds.after(std.time.millis(160), .ProtectionTick) }
+        }
+        .RevealSpace => {
+            let path: str = space_path(s.space_selected)
+            let revealed = try ui.desktop.reveal_file(path)
+            if revealed is .Ok(_) {
+                s.status = "Revealed ${path} in Finder."
+            } else {
+                s.status = "Could not reveal ${path}."
+            }
+        }
+        .OpenSafariGuide => {
+            let opened = try ui.desktop.open_url("https://support.apple.com/guide/safari")
+            if opened is .Ok(_) {
+                s.status = "Opened the Safari privacy guide."
+            } else {
+                s.status = "Could not open the Safari guide."
+            }
+        }
+        .OpenChromeGuide => {
+            let opened = try ui.desktop.open_url("https://support.google.com/chrome")
+            if opened is .Ok(_) {
+                s.status = "Opened Chrome Help in your browser."
+            } else {
+                s.status = "Could not open Chrome Help."
+            }
+        }
+        .OpenActivityMonitor => {
+            let revealed = try ui.desktop.reveal_file("/System/Applications/Utilities/Activity Monitor.app")
+            if revealed is .Ok(_) {
+                s.status = "Revealed Activity Monitor in Finder."
+            } else {
+                s.status = "Could not reveal Activity Monitor."
+            }
+        }
+        .OpenTimeMachineSettings => {
+            let revealed = try ui.desktop.reveal_file("/System/Applications/System Settings.app")
+            if revealed is .Ok(_) {
+                s.status = "Revealed System Settings in Finder."
+            } else {
+                s.status = "Could not reveal System Settings."
+            }
+        }
+        .OpenAppStore => {
+            let opened = try ui.desktop.open_url("https://www.apple.com/app-store/")
+            if opened is .Ok(_) {
+                s.status = "Opened the App Store page."
+            } else {
+                s.status = "Could not open the App Store page."
+            }
+        }
+        .RevealPhotos => {
+            let revealed = try ui.desktop.reveal_file("/Users/erlangga/Pictures")
+            if revealed is .Ok(_) {
+                s.status = "Revealed Pictures in Finder."
+            } else {
+                s.status = "Could not reveal Pictures."
+            }
+        }
+        .Quit => { cmds.quit() }
+        .Select(page) => { apply(mut s, .Select(page)) }
+        .GoBack => { apply(mut s, .GoBack) }
+        .ToggleGroup(i) => { apply(mut s, .ToggleGroup(i)) }
+        .ToggleFinder => { apply(mut s, .ToggleFinder) }
+        .FinderQueryChanged(text) => { apply(mut s, .FinderQueryChanged(text)) }
+        .FinderSelect(page) => { apply(mut s, .FinderSelect(page)) }
+        .FinderOpen => { apply(mut s, .FinderOpen) }
+        .CleanSmart => { apply(mut s, .CleanSmart) }
+        .ToggleScope => { apply(mut s, .ToggleScope) }
+        .StopScan => { apply(mut s, .StopScan) }
+        .RefreshStorage => { apply(mut s, .RefreshStorage) }
+        .SetAppearance(mode) => { apply(mut s, .SetAppearance(mode)) }
+        .ToggleAnimateTransitions => { apply(mut s, .ToggleAnimateTransitions) }
+        .ToggleLaunchAtLogin => { apply(mut s, .ToggleLaunchAtLogin) }
+        .PickAccent(i) => { apply(mut s, .PickAccent(i)) }
+        .ToggleReduceMotion => { apply(mut s, .ToggleReduceMotion) }
+        .ToggleNotifications => { apply(mut s, .ToggleNotifications) }
+        .ToggleSounds => { apply(mut s, .ToggleSounds) }
+        .NameChanged(text) => { apply(mut s, .NameChanged(text)) }
+        .VolumeChanged(x) => { apply(mut s, .VolumeChanged(x)) }
+        .TogglePerfApps => { apply(mut s, .TogglePerfApps) }
+        .TogglePerfStartup => { apply(mut s, .TogglePerfStartup) }
+        .DeleteSnapshot(i) => { apply(mut s, .DeleteSnapshot(i)) }
+        .FreeMemory => { apply(mut s, .FreeMemory) }
+        .RefreshPerformance => { apply(mut s, .RefreshPerformance) }
+        .ToggleStartup(i) => { apply(mut s, .ToggleStartup(i)) }
+        .ToggleFeature(i) => { apply(mut s, .ToggleFeature(i)) }
+        .SetAppleTab(tab) => { apply(mut s, .SetAppleTab(tab)) }
+        .FeatureQueryChanged(text) => { apply(mut s, .FeatureQueryChanged(text)) }
+        .ToggleAppPick(i) => { apply(mut s, .ToggleAppPick(i)) }
+        .RemovePickedApps => { apply(mut s, .RemovePickedApps) }
+        .UpdateApp(i) => { apply(mut s, .UpdateApp(i)) }
+        .UpdateAllApps => { apply(mut s, .UpdateAllApps) }
+        .SelectLeftoverApp(i) => { apply(mut s, .SelectLeftoverApp(i)) }
+        .ToggleLeftoverPick(j) => { apply(mut s, .ToggleLeftoverPick(j)) }
+        .RemoveLeftovers => { apply(mut s, .RemoveLeftovers) }
+        .SelectSpace(i) => { apply(mut s, .SelectSpace(i)) }
+        .SpaceQueryChanged(text) => { apply(mut s, .SpaceQueryChanged(text)) }
+        .ToggleSpaceChanges => { apply(mut s, .ToggleSpaceChanges) }
+        .RescanSpace => { apply(mut s, .RescanSpace) }
+        .ToggleDupePick(d) => { apply(mut s, .ToggleDupePick(d)) }
+        .RemoveDupes => { apply(mut s, .RemoveDupes) }
+        .TogglePhotoPick(i) => { apply(mut s, .TogglePhotoPick(i)) }
+        .ToggleCleanPick(i) => { apply(mut s, .ToggleCleanPick(i)) }
+        .CleanSelected => { apply(mut s, .CleanSelected) }
+        .ToggleDevPick(i) => { apply(mut s, .ToggleDevPick(i)) }
+        .CleanDevSelected => { apply(mut s, .CleanDevSelected) }
+        .DismissStatus => { s.status = "" }
+    }
+    move cmds
+}
+
+priv fn page_title(page: Page) -> str {
+    match page {
+        .Overview => "Overview"
+        .Protection => "Protection"
+        .Performance => "Performance"
+        .AppleFeatures => "Apple Features"
+        .Uninstaller => "Uninstaller"
+        .AppUpdates => "App Updates"
+        .Leftovers => "Leftovers"
+        .SpaceExplorer => "Space Explorer"
+        .DuplicateFinder => "Duplicate Finder"
+        .SimilarPhotos => "Similar Photos"
+        .Cleanup => "Cleanup"
+        .DeveloperCleanup => "Developer Cleanup"
+        .Settings => "Settings"
+    }
+}
+
+priv fn page_subtitle(page: Page) -> str {
+    match page {
+        .Overview => "A quick look at your Mac's health and free space."
+        .Protection => "Configuration audit of your built-in safeguards."
+        .Performance => "Memory, CPU activity, and startup items."
+        .AppleFeatures => "macOS features you can switch on or off."
+        .Uninstaller => "Remove apps together with their leftover files."
+        .AppUpdates => "Keep every installed app on its latest version."
+        .Leftovers => "Remnant files left behind by removed apps."
+        .SpaceExplorer => "See what uses the most disk space."
+        .DuplicateFinder => "Review files with identical contents."
+        .SimilarPhotos => "Likely matches side by side. Similarity is an estimate, so photos are never removed here."
+        .Cleanup => "Caches, logs, trash, and other removable items."
+        .DeveloperCleanup => "DerivedData, build caches, and old archives."
+        .Settings => "Make PureMac feel like your Mac."
+    }
+}
+
+const PAGES: [Page; 13] = [
+    .Overview, .Protection, .Performance, .AppleFeatures, .Uninstaller,
+    .AppUpdates, .Leftovers, .SpaceExplorer, .DuplicateFinder,
+    .SimilarPhotos, .Cleanup, .DeveloperCleanup, .Settings
+]
+
+priv fn page_icon(page: Page) -> str {
+    match page {
+        .Overview => "house.fill"
+        .Protection => "shield.fill"
+        .Performance => "speedometer"
+        .AppleFeatures => "slider.horizontal.3"
+        .Uninstaller => "square.grid.2x2.fill"
+        .AppUpdates => "arrow.clockwise.circle.fill"
+        .Leftovers => "doc.fill"
+        .SpaceExplorer => "folder.fill"
+        .DuplicateFinder => "doc.on.doc.fill"
+        .SimilarPhotos => "photo.fill"
+        .Cleanup => "trash.fill"
+        .DeveloperCleanup => "hammer.fill"
+        .Settings => "gearshape.fill"
+    }
+}
+
+priv fn page_icon_color(page: Page) -> ui.Color {
+    match page {
+        .Overview => ui.Color { r: 0.2, g: 0.55, b: 1.0, a: 1.0 }
+        .Protection => ui.Color { r: 0.15, g: 0.75, b: 0.4, a: 1.0 }
+        .Performance => ui.Color { r: 0.2, g: 0.8, b: 0.55, a: 1.0 }
+        .AppleFeatures => ui.Color { r: 0.65, g: 0.4, b: 0.95, a: 1.0 }
+        .Uninstaller => ui.Color { r: 1.0, g: 0.6, b: 0.2, a: 1.0 }
+        .AppUpdates => ui.Color { r: 0.25, g: 0.5, b: 1.0, a: 1.0 }
+        .Leftovers => ui.Color { r: 1.0, g: 0.5, b: 0.25, a: 1.0 }
+        .SpaceExplorer => ui.Color { r: 0.15, g: 0.5, b: 1.0, a: 1.0 }
+        .DuplicateFinder => ui.Color { r: 0.6, g: 0.35, b: 0.95, a: 1.0 }
+        .SimilarPhotos => ui.Color { r: 1.0, g: 0.45, b: 0.65, a: 1.0 }
+        .Cleanup => ui.Color { r: 0.6, g: 0.62, b: 0.65, a: 1.0 }
+        .DeveloperCleanup => ui.Color { r: 0.45, g: 0.7, b: 0.7, a: 1.0 }
+        .Settings => ui.Color { r: 0.6, g: 0.62, b: 0.65, a: 1.0 }
+    }
+}
+
+priv fn page_ix(page: Page) -> u64 {
+    match page {
+        .Overview => 0
+        .Protection => 1
+        .Performance => 2
+        .AppleFeatures => 3
+        .Uninstaller => 4
+        .AppUpdates => 5
+        .Leftovers => 6
+        .SpaceExplorer => 7
+        .DuplicateFinder => 8
+        .SimilarPhotos => 9
+        .Cleanup => 10
+        .DeveloperCleanup => 11
+        .Settings => 12
+    }
+}
+
+priv fn page_from_ix(ix: u64) -> Page {
+    match ix {
+        1 => .Protection
+        2 => .Performance
+        3 => .AppleFeatures
+        4 => .Uninstaller
+        5 => .AppUpdates
+        6 => .Leftovers
+        7 => .SpaceExplorer
+        8 => .DuplicateFinder
+        9 => .SimilarPhotos
+        10 => .Cleanup
+        11 => .DeveloperCleanup
+        12 => .Settings
+        _ => .Overview
+    }
+}
+
+priv fn page_header(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
+    let tile = tile_style(mut v, page_icon_color(s.page))
+    let title_st = v.style(ui.Style {
+        color: .Some(t.text), font: ui.Font.sized(20.0, ui.FACE_SEMIBOLD)
+    })
+    let sub_st = v.style(ui.Style {
+        color: .Some(t.muted), font: ui.Font.sized(12.5, ui.FACE_REGULAR)
+    })
+    v.row("page-header", ui.Box { gap: 14.0, align: .Center }) { mut v =>
+        v.row("page-tile", ui.Box { style: tile, w: .Fixed(44.0), h: .Fixed(44.0), align: .Center, justify: .Center }) { mut v =>
+            v.icon(
+                "page-icon", page_icon(s.page), ui.Size { w: 22.0, h: 22.0 },
+                ui.IconSpec { tint: .Color { color: white() } }
+            )
+        }
+        v.col("page-head-texts", ui.Box { gap: 2.0 }) { mut v =>
+            v.text("page-title", page_title(s.page), title_st)
+            v.text("page-subtitle", page_subtitle(s.page), sub_st)
+        }
+    }
+}
+
+priv fn card_style(mut v: ui.View<Msg>, t: ui.Theme, animate: bool) -> ui.StyleId {
+    v.style(ui.Style {
+        radius: 12.0, corners: .Squircle, bg: .Some(t.surface)
+        border_w: 1.0, border: .Some(t.border), clip_children: true
+        fade_enter: animate
+        enter_dy: if animate { 6.0 } else { 0.0 }
+        animate
+    })
+}
+
+priv fn tile_style(mut v: ui.View<Msg>, color: ui.Color) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(color), radius: 10.0, corners: .Squircle })
+}
+
+priv fn nav_item(
+    mut v: ui.View<Msg>, key: str, title: str, symbol: str, page: Page,
+    color: ui.Color, badge_label: str, s: State, t: ui.Theme, accent: ui.Color
+) {
+    let selected: bool = s.page == page
+    let ink: ui.Color = if selected { white() } else { t.text }
+    let icon_ink: ui.Color = if selected { white() } else { color }
+    let pill_bg: Option<ui.Color> = if selected { .Some(accent) } else { .None }
+    let hover_bg: Option<ui.Color> = if selected { .Some(accent) } else { .Some(t.subtle) }
+    let badge_ink: ui.Color = if selected { white() } else { t.muted }
+    let pill = v.style(ui.Style {
+        radius: 8.0, bg: pill_bg, hover_bg, pad: ui.Insets.xy(10.0, 4.0)
+        animate: true
+    })
+    let label_st = v.style(ui.Style {
+        color: .Some(ink), font: ui.Font.sized(13.5, ui.FACE_MEDIUM)
+    })
+    let badge_st = v.style(ui.Style {
+        color: .Some(badge_ink), font: ui.Font.sized(11.5, ui.FACE_MEDIUM)
+    })
+    v.row(key, ui.Box { style: pill, gap: 10.0, align: .Center }) { mut v =>
+        v.on_click(.Select(page))
+        v.icon(
+            "icon", symbol, ui.Size { w: 18.0, h: 18.0 },
+            ui.IconSpec { tint: .Color { color: icon_ink } }
+        )
+        v.text("label", title, label_st)
+        if badge_label.len() > 0 {
+            v.space()
+            v.text("badge", badge_label, badge_st)
+        }
+    }
+}
+
+priv fn group_header(mut v: ui.View<Msg>, key: str, title: str, index: u64, collapsed: bool, t: ui.Theme) {
+    let head_st = v.style(ui.Style {
+        color: .Some(t.muted), font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD)
+    })
+    let chevron: str = if collapsed { "chevron.right" } else { "chevron.down" }
+    v.row(key, ui.Box { pad: ui.Insets.xy(8.0, 3.0), align: .Center }) { mut v =>
+        v.on_click(.ToggleGroup(index))
+        v.text("title", title, head_st)
+        v.space()
+        v.icon(
+            "chevron", chevron, ui.Size { w: 12.0, h: 12.0 },
+            ui.IconSpec { tint: .Color { color: t.muted } }
+        )
+    }
+}
+
+priv fn group_open(s: State, index: u64) -> bool {
+    !s.groups_collapsed[index]
+}
+
+priv fn sidebar(s: State, mut v: ui.View<Msg>, t: ui.Theme, th: ui.tokens.Theme, accent: ui.Color) {
+    let side = v.style(ui.Style { bg: .Some(t.surface), pad: ui.Insets.all(16.0) })
+    let mark = tile_style(mut v, accent)
+    let name_st = v.style(ui.Style {
+        color: .Some(t.text), font: ui.Font.sized(13.5, ui.FACE_SEMIBOLD)
+    })
+    let sub_st = v.style(ui.Style {
+        color: .Some(t.muted), font: ui.Font.sized(12.0, ui.FACE_REGULAR)
+    })
+    let foot_st = v.style(ui.Style {
+        color: .Some(t.muted), font: ui.Font.sized(11.0, ui.FACE_REGULAR)
+    })
+    let remaining: u64 = apps_remaining(s)
+    let pending: u64 = updates_pending(s)
+    let remaining_label: str = "${remaining}"
+    let pending_label: str = if pending > 0 { "${pending}" } else { "" }
+    let side_pad = ui.Insets { left: 16.0, top: 40.0, right: 16.0, bottom: 16.0 }
+    v.col("sidebar", ui.Box { style: side, w: .Fixed(232.0), h: .Fill, gap: 6.0, pad: side_pad }) { mut v =>
+        v.row("identity", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+            v.row("mark", ui.Box { style: mark, w: .Fixed(38.0), h: .Fixed(38.0), align: .Center, justify: .Center }) { mut v =>
+                v.icon(
+                    "mark-icon", "sparkles", ui.Size { w: 20.0, h: 20.0 },
+                    ui.IconSpec { tint: .Color { color: white() } }
+                )
+            }
+            v.col("who", ui.Box { gap: 1.0 }) { mut v =>
+                v.text("name", s.name, name_st)
+                v.text("kind", "Personal Mac", sub_st)
+            }
+        }
+        ui.kit.divider_h(mut v, "identity-divider", th)
+        v.scroll("sidebar-scroll", ui.Box { h: .Fill }) { mut v =>
+            v.col("sidebar-nav", ui.Box { gap: 5.0 }) { mut v =>
+                group_header(mut v, "group-care", "Care", 0, s.groups_collapsed[0], t)
+                if group_open(s, 0) {
+                    nav_item(mut v, "nav-overview", "Overview", "house.fill", .Overview, ui.Color { r: 0.2, g: 0.55, b: 1.0, a: 1.0 }, "", s, t, accent)
+                    nav_item(mut v, "nav-protection", "Protection", "shield.fill", .Protection, ui.Color { r: 0.2, g: 0.8, b: 0.45, a: 1.0 }, "", s, t, accent)
+                    nav_item(mut v, "nav-performance", "Performance", "speedometer", .Performance, ui.Color { r: 0.25, g: 0.75, b: 0.55, a: 1.0 }, "", s, t, accent)
+                    nav_item(mut v, "nav-apple", "Apple Features", "slider.horizontal.3", .AppleFeatures, ui.Color { r: 0.65, g: 0.4, b: 0.95, a: 1.0 }, "", s, t, accent)
+                }
+                group_header(mut v, "group-apps", "Applications", 1, s.groups_collapsed[1], t)
+                if group_open(s, 1) {
+                    nav_item(mut v, "nav-uninstaller", "Uninstaller", "square.grid.2x2.fill", .Uninstaller, ui.Color { r: 1.0, g: 0.6, b: 0.2, a: 1.0 }, remaining_label, s, t, accent)
+                    nav_item(mut v, "nav-updates", "App Updates", "arrow.clockwise.circle.fill", .AppUpdates, ui.Color { r: 0.25, g: 0.5, b: 1.0, a: 1.0 }, pending_label, s, t, accent)
+                    nav_item(mut v, "nav-leftovers", "Leftovers", "doc.fill", .Leftovers, ui.Color { r: 1.0, g: 0.5, b: 0.25, a: 1.0 }, "", s, t, accent)
+                }
+                group_header(mut v, "group-tools", "Tools", 2, s.groups_collapsed[2], t)
+                if group_open(s, 2) {
+                    nav_item(mut v, "nav-space", "Space Explorer", "folder.fill", .SpaceExplorer, ui.Color { r: 0.25, g: 0.55, b: 1.0, a: 1.0 }, "", s, t, accent)
+                    nav_item(mut v, "nav-duplicates", "Duplicate Finder", "doc.on.doc.fill", .DuplicateFinder, ui.Color { r: 0.6, g: 0.4, b: 0.95, a: 1.0 }, "", s, t, accent)
+                    nav_item(mut v, "nav-photos", "Similar Photos", "photo.fill", .SimilarPhotos, ui.Color { r: 1.0, g: 0.45, b: 0.65, a: 1.0 }, "", s, t, accent)
+                    nav_item(mut v, "nav-cleanup", "Cleanup", "trash.fill", .Cleanup, ui.Color { r: 0.6, g: 0.62, b: 0.65, a: 1.0 }, "", s, t, accent)
+                    nav_item(mut v, "nav-developer", "Developer Cleanup", "hammer.fill", .DeveloperCleanup, ui.Color { r: 0.45, g: 0.7, b: 0.7, a: 1.0 }, "", s, t, accent)
+                }
+            }
+        }
+        ui.kit.divider_h(mut v, "sidebar-footer-divider", th)
+        nav_item(mut v, "nav-settings", "Settings", "gearshape.fill", .Settings, ui.Color { r: 0.6, g: 0.62, b: 0.65, a: 1.0 }, "", s, t, accent)
+        v.text("version", "Version 0.1.0", foot_st)
+    }
+}
+
+priv fn scan_area_at(progress: f32) -> str {
+    let ix: u64 = (progress * 11.0).to_u64()
+    if ix > 10 { SCAN_AREAS[10] } else { SCAN_AREAS[ix] }
+}
+
+priv fn hero(s: State, mut v: ui.View<Msg>, t: ui.Theme, th: ui.tokens.Theme) {
+    let hero_st = v.style(ui.Style {
+        radius: 16.0, corners: .Squircle, clip_children: true
+        gradient: .Some(ui.Gradient {
+            from: ui.Color { r: 0.16, g: 0.12, b: 0.5, a: 1.0 }
+            to: ui.Color { r: 0.1, g: 0.5, b: 0.95, a: 1.0 }
+        })
+        fade_enter: true, enter_dy: 6.0
+    })
+    let title_st = v.style(ui.Style {
+        color: .Some(white()), font: ui.Font.sized(28.0, ui.FACE_BOLD)
+    })
+    let desc_st = v.style(ui.Style {
+        color: .Some(ui.Color { r: 0.85, g: 0.9, b: 1.0, a: 1.0 })
+        font: ui.Font.sized(13.5, ui.FACE_REGULAR)
+    })
+    let white_btn = v.style(ui.Style {
+        bg: .Some(white()), radius: 10.0, pad: ui.Insets.xy(16.0, 9.0)
+        color: .Some(ui.Color { r: 0.08, g: 0.1, b: 0.3, a: 1.0 })
+        font: ui.Font.sized(13.5, ui.FACE_SEMIBOLD)
+    })
+    let screen_st = v.style(ui.Style {
+        bg: .Some(ui.Color { r: 0.85, g: 0.87, b: 0.9, a: 1.0 })
+        radius: 14.0, corners: .Squircle, pad: ui.Insets.all(6.0)
+    })
+    let inner_st = v.style(ui.Style {
+        radius: 8.0, clip_children: true
+        gradient: .Some(ui.Gradient {
+            from: ui.Color { r: 0.55, g: 0.35, b: 0.95, a: 1.0 }
+            to: ui.Color { r: 0.2, g: 0.65, b: 1.0, a: 1.0 }
+            vertical: true
+        })
+    })
+    let stand_st = v.style(ui.Style {
+        bg: .Some(ui.Color { r: 0.62, g: 0.65, b: 0.7, a: 1.0 }), radius: 3.0
+    })
+    let purge: u64 = purgeable_gb(s)
+    let found: u64 = reclaimable_items(s)
+    let pct: u64 = (s.scan_progress * 100.0).to_u64()
+    let area: str = scan_area_at(s.scan_progress)
+    let hero_title: str = if purge == 0 && s.scan_done {
+        "Your Mac is clean"
+    } else if s.scan_done {
+        "Scan complete"
+    } else {
+        "Smart Scan"
+    }
+    let hero_desc: str = if s.scan_active {
+        "Checking ${area}... ${pct}%"
+    } else if s.scan_done && purge > 0 {
+        "${found} items found. ${purge} GB can be reclaimed."
+    } else if s.scan_done {
+        "Nothing left to reclaim. Nice work."
+    } else {
+        "Check caches, logs, and other removable files without changing them."
+    }
+    v.row("hero", ui.Box { style: hero_st, pad: ui.Insets.all(24.0), gap: 20.0, align: .Center, h: .Fixed(190.0) }) { mut v =>
+        v.col("hero-copy", ui.Box { w: .Fixed(330.0), gap: 12.0 }) { mut v =>
+            v.text("hero-title", hero_title, title_st)
+            v.text("hero-desc", hero_desc, desc_st)
+            if s.scan_active {
+                v.row("scan-running-row", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                    ui.kit.progress_bar(mut v, "scan-progress", s.scan_progress, 300.0, .Dark)
+                    ui.kit.button(
+                        mut v, "stop-scan", "Stop Scan",
+                        ui.kit.ButtonStyle { kind: .Ghost }, .Dark, .StopScan
+                    )
+                }
+            } else if s.scan_done && purge > 0 {
+                v.row("hero-clean-row", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                    v.button_box("clean-now", "Clean Now", .Hug, .Fixed(36.0), white_btn, .CleanSmart)
+                    ui.kit.button(
+                        mut v, "scan-again", "Scan Again",
+                        ui.kit.ButtonStyle { kind: .Ghost }, .Dark, .StartScan
+                    )
+                }
+            } else if s.scan_done {
+                v.button_box("scan-again-2", "Scan Again", .Hug, .Fixed(36.0), white_btn, .StartScan)
+            } else {
+                v.button_box("scan-btn", "Scan this Mac", .Hug, .Fixed(36.0), white_btn, .StartScan)
+            }
+        }
+        v.space()
+        v.col("hero-art", ui.Box { gap: 0.0, align: .Center }) { mut v =>
+            v.row("imac-screen", ui.Box { style: screen_st, w: .Fixed(180.0), h: .Fixed(118.0) }) { mut v =>
+                v.row("imac-inner", ui.Box { style: inner_st, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    v.icon(
+                        "imac-sparkle", "sparkles", ui.Size { w: 28.0, h: 28.0 },
+                        ui.IconSpec { tint: .Color { color: white() } }
+                    )
+                }
+            }
+            v.rect("imac-stand", ui.Box { style: stand_st, w: .Fixed(16.0), h: .Fixed(16.0) })
+            v.rect("imac-base", ui.Box { style: stand_st, w: .Fixed(84.0), h: .Fixed(7.0) })
+        }
+        let _ = th
+    }
+}
+
+priv fn scope_bar(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
+    let bar_st = v.style(ui.Style {
+        radius: 10.0, corners: .Squircle, bg: .Some(t.surface)
+        border_w: 1.0, border: .Some(t.border), pad: ui.Insets.xy(14.0, 10.0)
+    })
+    let label_st = v.style(ui.Style {
+        color: .Some(t.text), font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
+    })
+    let muted_st = v.style(ui.Style {
+        color: .Some(t.muted), font: ui.Font.sized(12.5, ui.FACE_REGULAR)
+    })
+    let chevron: str = if s.scope_expanded { "chevron.down" } else { "chevron.right" }
+    v.row("scope-bar", ui.Box { style: bar_st, align: .Center, gap: 8.0 }) { mut v =>
+        v.on_click(.ToggleScope)
+        v.icon(
+            "scope-chevron", chevron, ui.Size { w: 12.0, h: 12.0 },
+            ui.IconSpec { tint: .Color { color: t.muted } }
+        )
+        v.text("scope-label", "Scan scope", label_st)
+        v.space()
+        v.text("scope-count", "11 areas", muted_st)
+    }
+    if s.scope_expanded {
+        let card = card_style(mut v, t, s.animate_transitions)
+        v.col("scope-list", ui.Box { style: card, pad: ui.Insets.all(16.0), gap: 8.0 }) { mut v =>
+            for i in 0..11u64 {
+                v.row_ix(i, ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    v.icon(
+                        "scope-check", "checkmark.circle.fill",
+                        ui.Size { w: 15.0, h: 15.0 },
+                        ui.IconSpec { tint: .Color { color: accent_color(0) } }
+                    )
+                    v.text("scope-area", SCAN_AREAS[i], label_st)
+                }
+            }
+        }
+    }
+}
+
+priv fn storage_card(s: State, mut v: ui.View<Msg>, t: ui.Theme, th: ui.tokens.Theme) {
+    let purge: u64 = purgeable_gb(s)
+    let used_only: u64 = TOTAL_DISK_GB - s.available_gb - purge
+    let used_total: u64 = used_only + purge
+    let used_n: u64 = used_only * 48 / TOTAL_DISK_GB
+    let purge_n: u64 = purge * 48 / TOTAL_DISK_GB
+    let label_st = v.style(ui.Style {
+        color: .Some(t.text), font: ui.Font.sized(13.5, ui.FACE_SEMIBOLD)
+    })
+    let muted_st = v.style(ui.Style {
+        color: .Some(t.muted), font: ui.Font.sized(12.5, ui.FACE_REGULAR)
+    })
+    let sky_st = v.style(ui.Style {
+        bg: .Some(ui.Color { r: 0.25, g: 0.6, b: 1.0, a: 1.0 }), radius: 2.0
+    })
+    let orange_st = v.style(ui.Style {
+        bg: .Some(ui.Color { r: 1.0, g: 0.6, b: 0.2, a: 1.0 }), radius: 2.0
+    })
+    let free_st = v.style(ui.Style { bg: .Some(t.border), radius: 2.0 })
+    let tile = tile_style(mut v, t.subtle)
+    let card = card_style(mut v, t, s.animate_transitions)
+    v.col("storage-card", ui.Box { style: card, pad: ui.Insets.all(16.0), gap: 12.0 }) { mut v =>
+        v.row("drive-row", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+            v.row("drive-tile", ui.Box { style: tile, w: .Fixed(40.0), h: .Fixed(40.0), align: .Center, justify: .Center }) { mut v =>
+                v.icon(
+                    "drive-icon", "internaldrive.fill",
+                    ui.Size { w: 20.0, h: 20.0 },
+                    ui.IconSpec { tint: .Color { color: t.text } }
+                )
+            }
+            v.col("drive-labels", ui.Box { gap: 1.0 }) { mut v =>
+                v.text("drive-name", "Macintosh HD", label_st)
+                v.text("drive-sub", "Startup disk", muted_st)
+            }
+            v.space()
+            v.text(
+                "drive-free",
+                "${s.available_gb} GB available of ${TOTAL_DISK_GB} GB",
+                label_st
+            )
+            ui.kit.icon_button(
+                mut v, "refresh-storage", "Refresh storage", "arrow.clockwise",
+                .Md, .Ghost, th, .RefreshStorage
+            )
+        }
+        v.row("segment-bar", ui.Box { gap: 2.0, h: .Fixed(12.0) }) { mut v =>
+            for i in 0..48u64 {
+                let seg_st = if i < used_n {
+                    sky_st
+                } else if i < used_n + purge_n {
+                    orange_st
+                } else {
+                    free_st
+                }
+                v.rect("seg-${i}", ui.Box { style: seg_st, w: .Fixed(11.0), h: .Fixed(12.0) })
+            }
+        }
+        v.row("storage-legend", ui.Box { gap: 16.0, align: .Center }) { mut v =>
+            v.rect("legend-used-dot", ui.Box { style: sky_st, w: .Fixed(8.0), h: .Fixed(8.0) })
+            v.text("legend-used", "Used ${used_total} GB", muted_st)
+            v.rect("legend-purge-dot", ui.Box { style: orange_st, w: .Fixed(8.0), h: .Fixed(8.0) })
+            v.text("legend-purge", "Purgeable ${purge} GB", muted_st)
+            v.space()
+            v.text("legend-free", "Free ${s.available_gb} GB", muted_st)
+        }
+    }
+}
+
+priv fn tool_card(
+    mut v: ui.View<Msg>, key: str, page: Page, title: str, desc: str,
+    color: ui.Color, symbol: str, t: ui.Theme, animate: bool
+) {
+    let card = card_style(mut v, t, animate)
+    let label_st = v.style(ui.Style {
+        color: .Some(t.text), font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD)
+    })
+    let muted_st = v.style(ui.Style {
+        color: .Some(t.muted), font: ui.Font.sized(12.5, ui.FACE_REGULAR)
+    })
+    let tile = tile_style(mut v, color)
+    v.row(key, ui.Box { style: card, pad: ui.Insets.all(16.0), gap: 12.0, align: .Center }) { mut v =>
+        v.on_click(.Select(page))
+        v.row("tile", ui.Box { style: tile, w: .Fixed(44.0), h: .Fixed(44.0), align: .Center, justify: .Center }) { mut v =>
+            v.icon(
+                "tile-icon", symbol, ui.Size { w: 22.0, h: 22.0 },
+                ui.IconSpec { tint: .Color { color: white() } }
+            )
+        }
+        v.col("texts", ui.Box { gap: 2.0 }) { mut v =>
+            v.text("title", title, label_st)
+            v.text("desc", desc, muted_st)
+        }
+        v.space()
+        v.icon(
+            "chevron", "chevron.right", ui.Size { w: 14.0, h: 14.0 },
+            ui.IconSpec { tint: .Color { color: t.muted } }
+        )
+    }
+}
+
+priv fn overview_page(s: State, mut v: ui.View<Msg>, t: ui.Theme, th: ui.tokens.Theme, accent: ui.Color) {
+    let head_st = v.style(ui.Style {
+        color: .Some(t.text), font: ui.Font.sized(17.0, ui.FACE_SEMIBOLD)
+    })
+    v.col("overview", ui.Box { gap: 16.0 }) { mut v =>
+        hero(s, mut v, t, th)
+        scope_bar(s, mut v, t)
+        storage_card(s, mut v, t, th)
+        v.text("tools-heading", "Tools", head_st)
+        v.row("tools-row-1", ui.Box { gap: 14.0 }) { mut v =>
+            tool_card(
+                mut v, "tool-space", .SpaceExplorer, "Space Explorer",
+                "Find what uses most disk space",
+                ui.Color { r: 0.15, g: 0.5, b: 1.0, a: 1.0 }, "folder.fill", t, s.animate_transitions
+            )
+            tool_card(
+                mut v, "tool-duplicates", .DuplicateFinder, "Duplicate Finder",
+                "Files with identical contents",
+                ui.Color { r: 0.6, g: 0.35, b: 0.95, a: 1.0 }, "doc.on.doc.fill", t, s.animate_transitions
+            )
+        }
+        v.row("tools-row-2", ui.Box { gap: 14.0 }) { mut v =>
+            tool_card(
+                mut v, "tool-uninstaller", .Uninstaller, "Uninstaller",
+                "Remove apps and related files",
+                ui.Color { r: 1.0, g: 0.55, b: 0.15, a: 1.0 }, "shippingbox.fill", t, s.animate_transitions
+            )
+            tool_card(
+                mut v, "tool-performance", .Performance, "Performance",
+                "Memory and background activity",
+                ui.Color { r: 0.15, g: 0.75, b: 0.45, a: 1.0 }, "speedometer", t, s.animate_transitions
+            )
+        }
+        let _ = accent
+    }
+}
+
+priv fn protection_page(s: State, mut v: ui.View<Msg>, t: ui.Theme, th: ui.tokens.Theme, accent: ui.Color) {
+    let label_st = v.style(ui.Style {
+        color: .Some(t.text), font: ui.Font.sized(13.5, ui.FACE_MEDIUM)
+    })
+    let muted_st = v.style(ui.Style {
+        color: .Some(t.muted), font: ui.Font.sized(12.5, ui.FACE_REGULAR)
+    })
+    let big_st = v.style(ui.Style {
+        color: .Some(t.text), font: ui.Font.sized(17.0, ui.FACE_SEMIBOLD)
+    })
+    let pct: u64 = (s.protection_progress * 100.0).to_u64()
+    let status_title: str = if s.protection_scanning {
+        "Auditing safeguards..."
+    } else if s.protection_done {
+        "Audit complete"
+    } else {
+        "Check built-in safeguards"
+    }
+    let status_desc: str = if s.protection_scanning {
+        "Checking built-in safeguards... ${pct}%"
+    } else if s.protection_done {
+        "All built-in safeguards look healthy."
+    } else {
+        "The audit reads current settings and does not change your Mac. It is a configuration review, not a malware scan."
+    }
+    let tile = tile_style(mut v, ui.Color { r: 0.15, g: 0.75, b: 0.4, a: 1.0 })
+    let card = card_style(mut v, t, s.animate_transitions)
+    v.col("protection", ui.Box { gap: 16.0 }) { mut v =>
+        v.row("protection-hero", ui.Box { style: card, pad: ui.Insets.all(16.0), gap: 14.0, align: .Center }) { mut v =>
+            v.row("shield-tile", ui.Box { style: tile, w: .Fixed(48.0), h: .Fixed(48.0), align: .Center, justify: .Center }) { mut v =>
+                v.icon(
+                    "shield-icon", "shield.fill", ui.Size { w: 24.0, h: 24.0 },
+                    ui.IconSpec { tint: .Color { color: white() } }
+                )
+            }
+            v.col("protection-status", ui.Box { gap: 2.0 }) { mut v =>
+                v.text("protection-title", status_title, big_st)
+                v.text("protection-desc", status_desc, muted_st)
+            }
+            v.space()
+            if s.protection_scanning {
+                ui.kit.progress_bar(
+                    mut v, "protection-progress", s.protection_progress, 180.0, th
+                )
+            } else {
+                ui.kit.button(
+                    mut v, "run-protection-scan", "Run Audit",
+                    ui.kit.ButtonStyle { kind: .Primary }, th, .StartProtectionScan
+                )
+            }
+        }
+        // The audit only reads settings; results are listed below.
+        v.col("protection-checks", ui.Box { style: card, pad: ui.Insets.all(16.0), gap: 10.0 }) { mut v =>
+            v.text("checks-heading", "Built-in safeguards", label_st)
+            v.row("check-1", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.icon("check-1-icon", "checkmark.circle.fill", ui.Size { w: 16.0, h: 16.0 }, ui.IconSpec { tint: .Color { color: accent } })
+                v.text("check-1-label", "Gatekeeper", label_st)
+                v.space()
+                v.text("check-1-value", "On", muted_st)
+            }
+            v.row("check-2", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.icon("check-2-icon", "checkmark.circle.fill", ui.Size { w: 16.0, h: 16.0 }, ui.IconSpec { tint: .Color { color: accent } })
+                v.text("check-2-label", "FileVault", label_st)
+                v.space()
+                v.text("check-2-value", "On", muted_st)
+            }
+            v.row("check-3", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.icon("check-3-icon", "checkmark.circle.fill", ui.Size { w: 16.0, h: 16.0 }, ui.IconSpec { tint: .Color { color: accent } })
+                v.text("check-3-label", "Firewall", label_st)
+                v.space()
+                v.text("check-3-value", "On", muted_st)
+            }
+            v.row("check-4", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.icon("check-4-icon", "checkmark.circle.fill", ui.Size { w: 16.0, h: 16.0 }, ui.IconSpec { tint: .Color { color: accent } })
+                v.text("check-4-label", "System Integrity Protection", label_st)
+                v.space()
+                v.text("check-4-value", "Enabled", muted_st)
+            }
+            v.row("check-5", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.icon("check-5-icon", "checkmark.circle.fill", ui.Size { w: 16.0, h: 16.0 }, ui.IconSpec { tint: .Color { color: accent } })
+                v.text("check-5-label", "XProtect Metadata", label_st)
+                v.space()
+                v.text("check-5-value", "Up to date", muted_st)
+            }
+            v.text(
+                "checks-note",
+                "A failed or unavailable check stays unknown, as in PureMac.",
+                muted_st
+            )
+        }
+        v.col("permissions-card", ui.Box { style: card, pad: ui.Insets.all(16.0), gap: 12.0 }) { mut v =>
+            v.row("permissions-head", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                v.icon(
+                    "permissions-icon", "hand.raised.fill",
+                    ui.Size { w: 20.0, h: 20.0 },
+                    ui.IconSpec { tint: .Color { color: ui.Color { r: 1.0, g: 0.45, b: 0.65, a: 1.0 } } }
+                )
+                v.col("permissions-texts", ui.Box { gap: 1.0 }) { mut v =>
+                    v.text("permissions-title", "App permissions", label_st)
+                    v.text(
+                        "permissions-desc",
+                        "Review which apps can access private data and hardware.",
+                        muted_st
+                    )
+                }
+            }
+            let chip_st = v.style(ui.Style {
+                bg: .Some(t.subtle), radius: 8.0, pad: ui.Insets.xy(10.0, 6.0)
+            })
+            v.row("permission-chips", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.row("chip-fda", ui.Box { style: chip_st, gap: 7.0, align: .Center }) { mut v =>
+                    v.icon("chip-fda-icon", "internaldrive.fill", ui.Size { w: 14.0, h: 14.0 }, ui.IconSpec { tint: .Color { color: t.text } })
+                    v.text("chip-fda-label", "Full Disk Access", label_st)
+                }
+                v.row("chip-location", ui.Box { style: chip_st, gap: 7.0, align: .Center }) { mut v =>
+                    v.icon("chip-location-icon", "location.fill", ui.Size { w: 14.0, h: 14.0 }, ui.IconSpec { tint: .Color { color: t.text } })
+                    v.text("chip-location-label", "Location", label_st)
+                }
+                v.row("chip-camera", ui.Box { style: chip_st, gap: 7.0, align: .Center }) { mut v =>
+                    v.icon("chip-camera-icon", "camera.fill", ui.Size { w: 14.0, h: 14.0 }, ui.IconSpec { tint: .Color { color: t.text } })
+                    v.text("chip-camera-label", "Camera", label_st)
+                }
+                v.row("chip-mic", ui.Box { style: chip_st, gap: 7.0, align: .Center }) { mut v =>
+                    v.icon("chip-mic-icon", "mic.fill", ui.Size { w: 14.0, h: 14.0 }, ui.IconSpec { tint: .Color { color: t.text } })
+                    v.text("chip-mic-label", "Microphone", label_st)
+                }
+            }
+        }
+        v.col("browser-card", ui.Box { style: card, pad: ui.Insets.all(16.0), gap: 12.0 }) { mut v =>
+            v.row("browser-head", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                v.icon(
+                    "browser-icon", "safari.fill", ui.Size { w: 20.0, h: 20.0 },
+                    ui.IconSpec { tint: .Color { color: accent } }
+                )
+                v.col("browser-texts", ui.Box { gap: 1.0 }) { mut v =>
+                    v.text("browser-title", "Browser privacy", label_st)
+                    v.text(
+                        "browser-desc",
+                        "Browser controls must be reviewed inside each browser.",
+                        muted_st
+                    )
+                }
+            }
+            v.row("browser-links", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                ui.kit.button(
+                    mut v, "safari-guide", "Safari privacy guide",
+                    ui.kit.ButtonStyle { kind: .Ghost }, th, .OpenSafariGuide
+                )
+                ui.kit.button(
+                    mut v, "chrome-guide", "Chrome privacy guide",
+                    ui.kit.ButtonStyle { kind: .Ghost }, th, .OpenChromeGuide
+                )
+                v.space()
+                v.text("browser-note", "Safari: Settings > Privacy", muted_st)
+            }
+        }
+    }
+}
+
+priv fn snapshot_label(i: u64) -> str {
+    if i == 1 {
+        "29 Dec 2026 at 20.05 · com.apple.TimeMachine.2026-12-29-200514.local"
+    } else if i == 2 {
+        "26 Dec 2026 at 19.47 · com.apple.TimeMachine.2026-12-26-194706.local"
+    } else {
+        "30 Dec 2026 at 3.15 · com.apple.TimeMachine.2026-12-30-031513.local"
+    }
+}
+
+priv fn performance_page(s: State, mut v: ui.View<Msg>, t: ui.Theme, th: ui.tokens.Theme, accent: ui.Color) {
+    let label_st = v.style(ui.Style {
+        color: .Some(t.text), font: ui.Font.sized(13.5, ui.FACE_MEDIUM)
+    })
+    let muted_st = v.style(ui.Style {
+        color: .Some(t.muted), font: ui.Font.sized(12.5, ui.FACE_REGULAR)
+    })
+    let mem_value: f32 = s.memory_used_pct.to_f32() / 100.0
+    let cpu_now: u64 = CPU_HISTORY[(23 + s.monitor_tick) % 24]
+    let mem_gb: u64 = s.memory_used_pct * 16 / 100
+    let sky_st = v.style(ui.Style {
+        bg: .Some(ui.Color { r: 0.25, g: 0.6, b: 1.0, a: 1.0 }), radius: 2.0
+    })
+    let pink_st = v.style(ui.Style {
+        bg: .Some(ui.Color { r: 1.0, g: 0.4, b: 0.85, a: 1.0 }), radius: 2.0
+    })
+    let axis_st = v.style(ui.Style {
+        color: .Some(t.muted), font: ui.Font.sized(10.5, ui.FACE_REGULAR)
+    })
+    let enabled: u64 = 0
+    for i in 0..4u64 {
+        if s.startup_items[i] { enabled += 1 }
+    }
+    let card = card_style(mut v, t, s.animate_transitions)
+    v.col("performance", ui.Box { gap: 16.0 }) { mut v =>
+        v.col("monitor-card", ui.Box { style: card, pad: ui.Insets.all(16.0), gap: 12.0 }) { mut v =>
+            v.row("monitor-head", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                v.text("monitor-title", "System Monitor", label_st)
+                v.text("monitor-window", "Last minute", muted_st)
+                v.space()
+                ui.kit.button(
+                    mut v, "open-activity", "Open Activity Monitor",
+                    ui.kit.ButtonStyle { kind: .Secondary }, th, .OpenActivityMonitor
+                )
+                v.text("monitor-live", "Live", muted_st)
+                ui.kit.icon_button(
+                    mut v, "refresh-performance", "Refresh", "arrow.clockwise",
+                    .Md, .Ghost, th, .RefreshPerformance
+                )
+            }
+            v.row("monitor-chart", ui.Box { gap: 10.0, h: .Fixed(110.0) }) { mut v =>
+                v.col("chart-axis", ui.Box { w: .Fixed(30.0), h: .Fixed(110.0) }) { mut v =>
+                    v.text("axis-100", "100%", axis_st)
+                    v.space()
+                    v.text("axis-50", "50%", axis_st)
+                    v.space()
+                    v.text("axis-0", "0%", axis_st)
+                }
+                v.row("chart-bars", ui.Box { gap: 3.0, align: .End, h: .Fixed(110.0) }) { mut v =>
+                    for i in 0..24u64 {
+                        let ix: u64 = (i + s.monitor_tick) % 24
+                        let cpu_h: f32 = CPU_HISTORY[ix].to_f32() * 1.05
+                        let mem_h: f32 = MEM_HISTORY[ix].to_f32() * 1.05
+                        v.row_ix(i, ui.Box { gap: 2.0, align: .End, h: .Fixed(110.0) }) { mut v =>
+                            v.rect("cpu-bar", ui.Box { style: sky_st, w: .Fixed(6.0), h: .Fixed(cpu_h) })
+                            v.rect("mem-bar", ui.Box { style: pink_st, w: .Fixed(6.0), h: .Fixed(mem_h) })
+                        }
+                    }
+                }
+            }
+            v.row("monitor-legend", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.rect("legend-cpu-dot", ui.Box { style: sky_st, w: .Fixed(8.0), h: .Fixed(8.0) })
+                v.text("legend-cpu", "CPU ${cpu_now}%", label_st)
+                v.text("legend-cpu-note", "Total CPU capacity", muted_st)
+                v.rect("legend-mem-dot", ui.Box { style: pink_st, w: .Fixed(8.0), h: .Fixed(8.0) })
+                v.text("legend-mem", "Memory in use ${s.memory_used_pct}%", label_st)
+                v.text("legend-mem-note", "${mem_gb} of 16 GB", muted_st)
+            }
+            ui.kit.divider_h(mut v, "monitor-div", th)
+            ui.kit.meter(mut v, "memory-meter", mem_value, 0.75, 0.9, 0.0, th)
+            v.row("memory-actions", ui.Box { align: .Center }) { mut v =>
+                v.text("memory-note", "Free inactive memory used by apps.", muted_st)
+                v.space()
+                ui.kit.button(
+                    mut v, "free-memory", "Free Memory",
+                    ui.kit.ButtonStyle { kind: .Primary, disabled: s.memory_used_pct <= 50 },
+                    th, .FreeMemory
+                )
+            }
+        }
+        v.col("apps-card", ui.Box { style: card, pad: ui.Insets.all(16.0), gap: 10.0 }) { mut v =>
+            v.row("apps-head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.on_click(.TogglePerfApps)
+                let apps_chevron: str = if s.perf_apps_expanded { "chevron.down" } else { "chevron.right" }
+                v.icon(
+                    "apps-chevron", apps_chevron, ui.Size { w: 12.0, h: 12.0 },
+                    ui.IconSpec { tint: .Color { color: t.muted } }
+                )
+                v.text("apps-title", "Apps and processes", label_st)
+                v.space()
+                v.text("apps-count", "4 shown", muted_st)
+            }
+            if s.perf_apps_expanded {
+                for i in 0..4u64 {
+                    let cpu_value: f32 = CPU_PCTS[i].to_f32() / 100.0
+                    v.row_ix(i, ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                        v.text("cpu-name", APP_NAMES[i], label_st)
+                        v.space()
+                        ui.kit.progress_bar(mut v, "cpu-bar", cpu_value, 150.0, th)
+                        v.text("cpu-pct", "${CPU_PCTS[i]}%", muted_st)
+                    }
+                }
+                v.text(
+                    "apps-note",
+                    "CPU uses the Mac's total capacity; memory is resident usage, so shared pages can appear in more than one process.",
+                    muted_st
+                )
+            }
+        }
+        v.col("startup-card", ui.Box { style: card, pad: ui.Insets.all(16.0), gap: 12.0 }) { mut v =>
+            v.row("startup-head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.on_click(.TogglePerfStartup)
+                let startup_chevron: str = if s.perf_startup_expanded { "chevron.down" } else { "chevron.right" }
+                v.icon(
+                    "startup-chevron", startup_chevron, ui.Size { w: 12.0, h: 12.0 },
+                    ui.IconSpec { tint: .Color { color: t.muted } }
+                )
+                v.text("startup-title", "Startup and background items", label_st)
+                v.space()
+                v.text("startup-count", "${enabled} found", muted_st)
+            }
+            if s.perf_startup_expanded {
+                for i in 0..4u64 {
+                    ui.kit.switch(
+                        mut v, "startup-${i}", STARTUP_NAMES[i],
+                        s.startup_items[i], .ToggleStartup(i), th
+                    )
+                }
+                v.text(
+                    "startup-note",
+                    "A launch definition is not proof that a process is running.",
+                    muted_st
+                )
+            }
+        }
+        v.col("snapshots-card", ui.Box { style: card, pad: ui.Insets.all(16.0), gap: 10.0 }) { mut v =>
+            v.row("snapshots-head", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                v.text("snapshots-title", "Local snapshots", label_st)
+                v.text("snapshots-count", "3 found", muted_st)
+                v.space()
+                ui.kit.button(
+                    mut v, "tm-settings", "Time Machine Settings",
+                    ui.kit.ButtonStyle { kind: .Ghost }, th, .OpenTimeMachineSettings
+                )
+            }
+            for i in 0..3u64 {
+                if i > 0 { ui.kit.divider_h(mut v, "snapshot-div-${i}", th) }
+                if s.snapshot_deleted[i] {
+                    v.row_ix(i, ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                        v.icon(
+                            "snapshot-done-icon", "checkmark.circle.fill",
+                            ui.Size { w: 16.0, h: 16.0 },
+                            ui.IconSpec { tint: .Color { color: accent } }
+                        )
+                        v.text("snapshot-name", "Time Machine", muted_st)
+                        v.space()
+                        v.text("snapshot-state", "Deleted", muted_st)
+                    }
+                } else {
+                    v.row_ix(i, ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                        v.col("snapshot-texts", ui.Box { gap: 1.0 }) { mut v =>
+                            v.text("snapshot-name", "Time Machine", label_st)
+                            v.text("snapshot-id", snapshot_label(i), muted_st)
+                        }
+                        v.space()
+                        v.text("snapshot-size", "Size unavailable", muted_st)
+                        ui.kit.button(
+                            mut v, "delete-snapshot", "Delete",
+                            ui.kit.ButtonStyle { kind: .Secondary }, th, .DeleteSnapshot(i)
+                        )
+                    }
+                }
+            }
+            v.text(
+                "snapshots-note",
+                "macOS does not report reliable per-snapshot sizes in this listing.",
+                muted_st
+            )
+        }
+    }
+}
+
+priv fn feature_desc(i: u64) -> str {
+    if i == 1 {
+        "Review Apple's writing, image and summary features."
+    } else if i == 2 {
+        "Restrict image generation using Screen Time."
+    } else if i == 3 {
+        "Restrict Apple's generated writing features."
+    } else if i == 4 {
+        "Control access to external AI providers."
+    } else if i == 5 {
+        "Read original notification text without generated summaries."
+    } else {
+        "Turn off the assistant and its activation controls."
+    }
+}
+
+priv fn feature_detail(i: u64) -> str {
+    if i == 1 {
+        "Open System Settings > Apple Intelligence & Siri to review each feature."
+    } else if i == 2 {
+        "Use Screen Time content restrictions to limit Image Playground and Genmoji."
+    } else if i == 3 {
+        "Writing Tools can be limited per app in System Settings."
+    } else if i == 4 {
+        "Review ChatGPT extensions under Apple Intelligence & Siri."
+    } else if i == 5 {
+        "Turn off Summarize notifications in System Settings > Notifications."
+    } else {
+        "Open System Settings > Siri and turn off its listening and suggestion controls."
+    }
+}
+
+priv fn storage_name(i: u64) -> str {
+    if i == 1 {
+        "Downloaded screen savers"
+    } else if i == 2 {
+        "GarageBand sound library"
+    } else if i == 3 {
+        "Apple Loops"
+    } else if i == 4 {
+        "Local device backups"
+    } else {
+        "Apple Intelligence models"
+    }
+}
+
+priv fn storage_sub(i: u64) -> str {
+    if i == 1 {
+        "Downloaded aerials"
+    } else if i == 2 {
+        "Sound packs"
+    } else if i == 3 {
+        "Loop library"
+    } else if i == 4 {
+        "iPhone and iPad backups, reviewed manually"
+    } else {
+        "Models are managed by macOS"
+    }
+}
+
+priv fn storage_status(i: u64) -> str {
+    if i == 1 {
+        "1.2 GB"
+    } else if i == 2 {
+        "4.8 GB"
+    } else if i == 3 {
+        "2.1 GB"
+    } else if i == 4 {
+        "Review manually"
+    } else {
+        "System-managed"
+    }
+}
+
+priv fn apple_features_page(s: State, mut v: ui.View<Msg>, t: ui.Theme, th: ui.tokens.Theme) {
+    let label_st = v.style(ui.Style {
+        color: .Some(t.text), font: ui.Font.sized(13.5, ui.FACE_MEDIUM)
+    })
+    let muted_st = v.style(ui.Style {
+        color: .Some(t.muted), font: ui.Font.sized(12.5, ui.FACE_REGULAR)
+    })
+    let card = card_style(mut v, t, s.animate_transitions)
+    let field_st = v.style(ui.Style {
+        bg: .Some(t.subtle), radius: 8.0, pad: ui.Insets.xy(10.0, 6.0)
+    })
+    v.col("apple-features", ui.Box { gap: 16.0 }) { mut v =>
+        ui.kit.segments(
+            mut v, "apple-tabs", ["Features", "Storage"],
+            s.apple_tab, 320.0, th, |i| { .SetAppleTab(i) }
+        )
+        if s.apple_tab == 0 {
+            v.text(
+                "apple-note",
+                "Changes are made in Apple's settings. PureMac does not detect or verify whether a feature is enabled.",
+                muted_st
+            )
+            v.field(
+                "feature-search", "Find a feature", s.feature_query,
+                ui.FieldSpec { w: .Fill, h: .Fixed(34.0), style: field_st },
+                |move text| { .FeatureQueryChanged(text) }
+            )
+            v.col("features-card", ui.Box { style: card, pad: ui.Insets.all(16.0), gap: 6.0 }) { mut v =>
+                let shown_any: bool = false
+                for i in 0..6u64 {
+                    let name: str = FEATURE_NAMES[i]
+                    if s.feature_query.len() == 0 || name.contains(s.feature_query) {
+                        if shown_any { ui.kit.divider_h(mut v, "feature-div-${i}", th) }
+                        shown_any = true
+                        v.row_ix(i, ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                            v.on_click(.ToggleFeature(i))
+                            let chevron: str = if s.feature_expanded[i] { "chevron.down" } else { "chevron.right" }
+                            v.icon(
+                                "feature-chevron", chevron, ui.Size { w: 12.0, h: 12.0 },
+                                ui.IconSpec { tint: .Color { color: t.muted } }
+                            )
+                            v.col("feature-texts", ui.Box { gap: 1.0 }) { mut v =>
+                                v.text("feature-name", name, label_st)
+                                v.text("feature-desc", feature_desc(i), muted_st)
+                            }
+                        }
+                        if s.feature_expanded[i] {
+                            v.col("feature-detail-${i}", ui.Box { gap: 8.0, pad: ui.Insets.xy(28.0, 2.0) }) { mut v =>
+                                v.text("feature-detail-text", feature_detail(i), muted_st)
+                                v.row("feature-detail-actions", ui.Box { align: .Center }) { mut v =>
+                                    ui.kit.button(
+                                        mut v, "feature-open-settings", "Open Settings",
+                                        ui.kit.ButtonStyle { kind: .Secondary },
+                                        th, .OpenTimeMachineSettings
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            v.col("apple-storage-card", ui.Box { style: card, pad: ui.Insets.all(16.0), gap: 12.0 }) { mut v =>
+                v.text("apple-storage-heading", "Apple downloads storage", label_st)
+                for i in 0..5u64 {
+                    if i > 0 { ui.kit.divider_h(mut v, "apple-storage-div-${i}", th) }
+                    v.row_ix(i, ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                        v.icon(
+                            "apple-storage-icon", "internaldrive.fill",
+                            ui.Size { w: 20.0, h: 20.0 },
+                            ui.IconSpec { tint: .Color { color: t.muted } }
+                        )
+                        v.col("apple-storage-texts", ui.Box { gap: 1.0 }) { mut v =>
+                            v.text("apple-storage-name", storage_name(i), label_st)
+                            v.text("apple-storage-sub", storage_sub(i), muted_st)
+                        }
+                        v.space()
+                        v.text("apple-storage-status", storage_status(i), muted_st)
+                    }
+                }
+                v.text(
+                    "apple-storage-note",
+                    "System-managed content is shown for review and is excluded from cleanup totals. Model storage is not promised as recoverable space.",
+                    muted_st
+                )
+            }
+        }
+    }
+}
+
+priv fn app_tile(mut v: ui.View<Msg>, key: str, letter: str, color: ui.Color, side: f32) {
+    let tile = tile_style(mut v, color)
+    v.row(key, ui.Box { style: tile, w: .Fixed(side), h: .Fixed(side), align: .Center, justify: .Center }) { mut v =>
+        let letter_st = v.style(ui.Style {
+            color: .Some(white()), font: ui.Font.sized(16.0, ui.FACE_BOLD)
+        })
+        v.text("letter", letter, letter_st)
+    }
+}
+
+priv fn uninstaller_page(s: State, mut v: ui.View<Msg>, t: ui.Theme, th: ui.tokens.Theme) {
+    let label_st = v.style(ui.Style {
+        color: .Some(t.text), font: ui.Font.sized(13.5, ui.FACE_MEDIUM)
+    })
+    let muted_st = v.style(ui.Style {
+        color: .Some(t.muted), font: ui.Font.sized(12.5, ui.FACE_REGULAR)
+    })
+    let picked: u64 = apps_picked_count(s)
+    let remaining: u64 = apps_remaining(s)
+    let card = card_style(mut v, t, s.animate_transitions)
+    v.col("uninstaller", ui.Box { gap: 16.0 }) { mut v =>
+        v.row("uninstaller-summary", ui.Box { style: card, pad: ui.Insets.all(16.0), gap: 12.0, align: .Center }) { mut v =>
+            v.icon(
+                "uninstaller-icon", "shippingbox.fill",
+                ui.Size { w: 28.0, h: 28.0 },
+                ui.IconSpec { tint: .Color { color: ui.Color { r: 1.0, g: 0.55, b: 0.15, a: 1.0 } } }
+            )
+            v.col("uninstaller-summary-texts", ui.Box { gap: 1.0 }) { mut v =>
+                v.text("uninstaller-count", "${remaining} apps installed", label_st)
+                v.text("uninstaller-sub", "Pick the apps to remove with their files.", muted_st)
+            }
+        }
+        v.col("uninstaller-list", ui.Box { style: card, pad: ui.Insets.all(16.0), gap: 10.0 }) { mut v =>
+            for i in 0..8u64 {
+                if i > 0 { ui.kit.divider_h(mut v, "app-div-${i}", th) }
+                if s.removed_apps[i] {
+                    v.row_ix(i, ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                        app_tile(mut v, "tile", APP_INITIALS[i], t.subtle, 36.0)
+                        v.text("app-name", APP_NAMES[i], muted_st)
+                        v.space()
+                        v.text("app-removed", "Removed", muted_st)
+                    }
+                } else {
+                    v.row_ix(i, ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                        app_tile(mut v, "tile", APP_INITIALS[i], accent_color(i), 36.0)
+                        v.col("app-labels", ui.Box { gap: 1.0 }) { mut v =>
+                            v.text("app-name", APP_NAMES[i], label_st)
+                            v.text("app-size", "${APP_SIZES_MB[i]} MB", muted_st)
+                        }
+                        v.space()
+                        ui.kit.switch(
+                            mut v, "app-switch", "", s.picked_apps[i],
+                            .ToggleAppPick(i), th
+                        )
+                    }
+                }
+            }
+        }
+        v.row("uninstaller-actions", ui.Box { align: .Center }) { mut v =>
+            v.text("picked-count", "${picked} selected", muted_st)
+            v.space()
+            ui.kit.button(
+                mut v, "remove-apps", "Remove Selected",
+                ui.kit.ButtonStyle { kind: .Primary, disabled: picked == 0 },
+                th, .RemovePickedApps
+            )
+        }
+    }
+}
+
+priv fn app_updates_page(s: State, mut v: ui.View<Msg>, t: ui.Theme, th: ui.tokens.Theme, accent: ui.Color) {
+    let label_st = v.style(ui.Style {
+        color: .Some(t.text), font: ui.Font.sized(13.5, ui.FACE_MEDIUM)
+    })
+    let muted_st = v.style(ui.Style {
+        color: .Some(t.muted), font: ui.Font.sized(12.5, ui.FACE_REGULAR)
+    })
+    let pending: u64 = updates_pending(s)
+    let card = card_style(mut v, t, s.animate_transitions)
+    v.col("app-updates", ui.Box { gap: 16.0 }) { mut v =>
+        v.row("updates-summary", ui.Box { style: card, pad: ui.Insets.all(16.0), gap: 12.0, align: .Center }) { mut v =>
+            v.icon(
+                "updates-icon", "arrow.clockwise.circle.fill",
+                ui.Size { w: 28.0, h: 28.0 },
+                ui.IconSpec { tint: .Color { color: accent } }
+            )
+            v.col("updates-summary-texts", ui.Box { gap: 1.0 }) { mut v =>
+                v.text("updates-count", "${pending} updates available", label_st)
+                v.text(
+                    "updates-sub",
+                    "Homebrew casks only in PureMac. Other apps are managed by the App Store.",
+                    muted_st
+                )
+            }
+            v.space()
+            ui.kit.button(
+                mut v, "open-app-store", "App Store",
+                ui.kit.ButtonStyle { kind: .Ghost }, th, .OpenAppStore
+            )
+            ui.kit.button(
+                mut v, "update-all", "Update All",
+                ui.kit.ButtonStyle { kind: .Primary, disabled: pending == 0 },
+                th, .UpdateAllApps
+            )
+        }
+        v.col("updates-list", ui.Box { style: card, pad: ui.Insets.all(16.0), gap: 10.0 }) { mut v =>
+            for i in 0..8u64 {
+                if i > 0 { ui.kit.divider_h(mut v, "update-div-${i}", th) }
+                v.row_ix(i, ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                    app_tile(mut v, "tile", APP_INITIALS[i], accent_color(i), 36.0)
+                    v.col("update-labels", ui.Box { gap: 1.0 }) { mut v =>
+                        v.text("app-name", APP_NAMES[i], label_st)
+                        v.text(
+                            "app-version",
+                            "${APP_VERSIONS[i]} -> ${APP_NEW_VERSIONS[i]}",
+                            muted_st
+                        )
+                    }
+                    v.space()
+                    if s.updates_done[i] || s.removed_apps[i] {
+                        v.icon(
+                            "done-icon", "checkmark.circle.fill",
+                            ui.Size { w: 18.0, h: 18.0 },
+                            ui.IconSpec { tint: .Color { color: ui.Color { r: 0.2, g: 0.8, b: 0.45, a: 1.0 } } }
+                        )
+                        v.text("done-label", "Up to date", muted_st)
+                    } else {
+                        ui.kit.button(
+                            mut v, "update-btn", "Update",
+                            ui.kit.ButtonStyle { kind: .Secondary }, th, .UpdateApp(i)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn leftover_name(j: u64) -> str {
+    if j == 1 {
+        "Preferences"
+    } else if j == 2 {
+        "Application Support"
+    } else if j == 3 {
+        "Logs"
+    } else {
+        "Caches"
+    }
+}
+
+priv fn leftover_size_mb(app: u64, j: u64) -> u64 {
+    let base: u64 = if j == 1 {
+        12
+    } else if j == 2 {
+        210
+    } else if j == 3 {
+        6
+    } else {
+        84
+    }
+    base + app * 7
+}
+
+priv fn leftovers_page(s: State, mut v: ui.View<Msg>, t: ui.Theme, th: ui.tokens.Theme, accent: ui.Color) {
+    let label_st = v.style(ui.Style {
+        color: .Some(t.text), font: ui.Font.sized(13.5, ui.FACE_MEDIUM)
+    })
+    let muted_st = v.style(ui.Style {
+        color: .Some(t.muted), font: ui.Font.sized(12.5, ui.FACE_REGULAR)
+    })
+    let picked_mb: u64 = 0
+    for j in 0..4u64 {
+        if s.leftover_picked[j] { picked_mb += leftover_size_mb(s.leftover_app, j) }
+    }
+    let card = card_style(mut v, t, s.animate_transitions)
+    let cleaned_selected: bool = s.leftovers_cleaned[s.leftover_app]
+    v.row("leftovers", ui.Box { gap: 16.0 }) { mut v =>
+        v.col("leftover-apps", ui.Box { w: .Fixed(230.0), gap: 6.0 }) { mut v =>
+            for i in 0..8u64 {
+                let selected: bool = s.leftover_app == i
+                let row_bg: Option<ui.Color> = if selected { .Some(t.subtle) } else { .None }
+                let row_st = v.style(ui.Style {
+                    radius: 8.0, bg: row_bg, pad: ui.Insets.xy(10.0, 7.0)
+                })
+                let ink: ui.Color = if s.removed_apps[i] { t.muted } else { t.text }
+                let app_label_st = v.style(ui.Style {
+                    color: .Some(ink), font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
+                })
+                v.row_ix(i, ui.Box { style: row_st, gap: 10.0, align: .Center }) { mut v =>
+                    v.on_click(.SelectLeftoverApp(i))
+                    app_tile(mut v, "tile", APP_INITIALS[i], accent_color(i), 28.0)
+                    v.text("app-name", APP_NAMES[i], app_label_st)
+                    v.space()
+                    if s.leftovers_cleaned[i] {
+                        v.icon(
+                            "cleaned-icon", "checkmark.circle.fill",
+                            ui.Size { w: 15.0, h: 15.0 },
+                            ui.IconSpec { tint: .Color { color: ui.Color { r: 0.2, g: 0.8, b: 0.45, a: 1.0 } } }
+                        )
+                    }
+                }
+            }
+        }
+        v.col("leftover-detail", ui.Box { h: .Fill, gap: 16.0 }) { mut v =>
+            v.col("leftover-card", ui.Box { style: card, pad: ui.Insets.all(16.0), gap: 12.0 }) { mut v =>
+                v.text("leftover-heading", "${APP_NAMES[s.leftover_app]} leftovers", label_st)
+                if cleaned_selected {
+                    v.row("leftover-clean-note", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                        v.icon(
+                            "leftover-clean-icon", "checkmark.circle.fill",
+                            ui.Size { w: 18.0, h: 18.0 },
+                            ui.IconSpec { tint: .Color { color: accent } }
+                        )
+                        v.text("leftover-clean-text", "All clean. No leftover files found.", muted_st)
+                    }
+                } else {
+                    for j in 0..4u64 {
+                        v.row_ix(j, ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                            let check_state: ui.kit.CheckState = if s.leftover_picked[j] {
+                                .Checked
+                            } else {
+                                .Unchecked
+                            }
+                            ui.kit.checkbox(
+                                mut v, "leftover-check-${j}", leftover_name(j),
+                                check_state, .ToggleLeftoverPick(j), th
+                            )
+                            v.space()
+                            v.text(
+                                "leftover-size",
+                                "${leftover_size_mb(s.leftover_app, j)} MB",
+                                muted_st
+                            )
+                        }
+                    }
+                    ui.kit.divider_h(mut v, "leftover-div", th)
+                    v.row("leftover-actions", ui.Box { align: .Center }) { mut v =>
+                        v.text("leftover-total", "${picked_mb} MB selected", muted_st)
+                        v.space()
+                        ui.kit.button(
+                            mut v, "remove-leftovers", "Remove Leftovers",
+                            ui.kit.ButtonStyle { kind: .Primary, disabled: picked_mb == 0 },
+                            th, .RemoveLeftovers
+                        )
+                    }
+                }
+            }
+            v.text(
+                "leftover-note",
+                "Sample leftover locations for this demo build.",
+                muted_st
+            )
+        }
+    }
+}
+
+priv fn space_explorer_page(s: State, mut v: ui.View<Msg>, t: ui.Theme, th: ui.tokens.Theme) {
+    let label_st = v.style(ui.Style {
+        color: .Some(t.text), font: ui.Font.sized(13.5, ui.FACE_MEDIUM)
+    })
+    let muted_st = v.style(ui.Style {
+        color: .Some(t.muted), font: ui.Font.sized(12.5, ui.FACE_REGULAR)
+    })
+    let card = card_style(mut v, t, s.animate_transitions)
+    let field_st = v.style(ui.Style {
+        bg: .Some(t.subtle), radius: 8.0, pad: ui.Insets.xy(10.0, 6.0)
+    })
+    let selected_size: u64 = SPACE_SIZES_GB[s.space_selected]
+    let selected_path: str = space_path(s.space_selected)
+    v.col("space-explorer", ui.Box { gap: 16.0 }) { mut v =>
+        v.row("space-controls", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+            v.field(
+                "space-search", "Search folders", s.space_query,
+                ui.FieldSpec { w: .Fixed(220.0), h: .Fixed(30.0), style: field_st },
+                |move text| { .SpaceQueryChanged(text) }
+            )
+            ui.kit.icon_button(
+                mut v, "space-rescan", "Rescan", "arrow.clockwise",
+                .Md, .Ghost, th, .RescanSpace
+            )
+            ui.kit.switch(
+                mut v, "space-changes", "Changes only",
+                s.space_changes_only, .ToggleSpaceChanges, th
+            )
+        }
+        v.col("space-list", ui.Box { style: card, pad: ui.Insets.all(16.0), gap: 12.0 }) { mut v =>
+            for i in 0..7u64 {
+                let folder_name: str = SPACE_NAMES[i]
+                let matches_query: bool = s.space_query.len() == 0 || folder_name.contains(s.space_query)
+                let big_enough: bool = !s.space_changes_only || SPACE_SIZES_GB[i] >= 50
+                if matches_query && big_enough {
+                let bar_value: f32 = SPACE_SIZES_GB[i].to_f32() / 124.0
+                let selected: bool = s.space_selected == i
+                let row_st = v.style(ui.Style {
+                    radius: 8.0
+                    bg: if selected { .Some(t.subtle) } else { .None }
+                    pad: ui.Insets.all(8.0)
+                })
+                v.col_ix(i, ui.Box { style: row_st, gap: 8.0 }) { mut v =>
+                    v.on_click(.SelectSpace(i))
+                    v.row("space-row", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                        v.icon(
+                            "folder-icon", "folder.fill",
+                            ui.Size { w: 22.0, h: 22.0 },
+                            ui.IconSpec { tint: .Color { color: ui.Color { r: 0.25, g: 0.55, b: 1.0, a: 1.0 } } }
+                        )
+                        v.col("space-labels", ui.Box { gap: 1.0 }) { mut v =>
+                            v.text("space-name", SPACE_NAMES[i], label_st)
+                            v.text("space-size", "${SPACE_SIZES_GB[i]} GB", muted_st)
+                        }
+                    }
+                    ui.kit.progress_bar(mut v, "space-bar", bar_value, 0.0, th)
+                }
+                }
+            }
+        }
+        v.col("space-detail", ui.Box { style: card, pad: ui.Insets.all(16.0), gap: 10.0 }) { mut v =>
+            v.text("space-detail-name", SPACE_NAMES[s.space_selected], label_st)
+            v.text("space-detail-path", selected_path, muted_st)
+            v.text("space-detail-size", "${selected_size} GB on disk", muted_st)
+            v.text("space-scans", "Scan #${s.space_rescans + 1}", muted_st)
+            v.row("space-actions", ui.Box { align: .Center }) { mut v =>
+                v.space()
+                ui.kit.button(
+                    mut v, "reveal-space", "Reveal in Finder",
+                    ui.kit.ButtonStyle { kind: .Secondary }, th, .RevealSpace
+                )
+            }
+        }
+    }
+}
+
+priv fn dupe_copy_label(d: u64) -> str {
+    if d % 2 == 0 { "Keeper - Documents" } else { "Duplicate - Downloads" }
+}
+
+priv fn duplicate_finder_page(s: State, mut v: ui.View<Msg>, t: ui.Theme, th: ui.tokens.Theme) {
+    let label_st = v.style(ui.Style {
+        color: .Some(t.text), font: ui.Font.sized(13.5, ui.FACE_MEDIUM)
+    })
+    let muted_st = v.style(ui.Style {
+        color: .Some(t.muted), font: ui.Font.sized(12.5, ui.FACE_REGULAR)
+    })
+    let reclaimable_mb: u64 = 0
+    for d in 0..6u64 {
+        if d % 2 == 1 && !s.dupe_removed[d] { reclaimable_mb += DUPE_SIZES_MB[d] }
+    }
+    let picked_count: u64 = 0
+    for d in 0..6u64 {
+        if s.dupe_picked[d] && !s.dupe_removed[d] { picked_count += 1 }
+    }
+    let card = card_style(mut v, t, s.animate_transitions)
+    v.col("duplicate-finder", ui.Box { gap: 16.0 }) { mut v =>
+        v.row("dupe-summary", ui.Box { style: card, pad: ui.Insets.all(16.0), gap: 12.0, align: .Center }) { mut v =>
+            v.icon(
+                "dupe-icon", "doc.on.doc.fill", ui.Size { w: 28.0, h: 28.0 },
+                ui.IconSpec { tint: .Color { color: ui.Color { r: 0.6, g: 0.35, b: 0.95, a: 1.0 } } }
+            )
+            v.col("dupe-summary-texts", ui.Box { gap: 1.0 }) { mut v =>
+                v.text("dupe-count", "3 duplicate groups", label_st)
+                v.text("dupe-reclaim", "${reclaimable_mb} MB can be reclaimed", muted_st)
+            }
+        }
+        for g in 0..3u64 {
+            let first: u64 = g * 2
+            let group_clean: bool = s.dupe_removed[first + 1]
+            v.col("dupe-group-${g}", ui.Box { style: card, pad: ui.Insets.all(16.0), gap: 10.0 }) { mut v =>
+                v.row("dupe-group-head", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                    v.icon(
+                        "dupe-file-icon", "doc.fill", ui.Size { w: 20.0, h: 20.0 },
+                        ui.IconSpec { tint: .Color { color: t.muted } }
+                    )
+                    v.col("dupe-group-labels", ui.Box { gap: 1.0 }) { mut v =>
+                        v.text("dupe-group-name", DUPE_NAMES[g], label_st)
+                        v.text(
+                            "dupe-group-meta",
+                            "Keep the Documents copy · ${DUPE_SIZES_MB[first + 1]} MB duplicate",
+                            muted_st
+                        )
+                    }
+                    v.space()
+                    if group_clean {
+                        v.icon(
+                            "dupe-clean-icon", "checkmark.circle.fill",
+                            ui.Size { w: 18.0, h: 18.0 },
+                            ui.IconSpec { tint: .Color { color: ui.Color { r: 0.2, g: 0.8, b: 0.45, a: 1.0 } } }
+                        )
+                        v.text("dupe-clean-label", "Cleaned", muted_st)
+                    }
+                }
+                for k in 0..2u64 {
+                    let d: u64 = first + k
+                    if s.dupe_removed[d] {
+                        v.row_ix(d, ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                            v.icon(
+                                "dupe-removed-icon", "checkmark.circle.fill",
+                                ui.Size { w: 16.0, h: 16.0 },
+                                ui.IconSpec { tint: .Color { color: t.muted } }
+                            )
+                            v.text("dupe-removed-label", dupe_copy_label(d), muted_st)
+                        }
+                    } else if d % 2 == 0 {
+                        v.row_ix(d, ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                            v.icon(
+                                "dupe-keeper-icon", "checkmark.circle.fill",
+                                ui.Size { w: 16.0, h: 16.0 },
+                                ui.IconSpec { tint: .Color { color: ui.Color { r: 0.2, g: 0.8, b: 0.45, a: 1.0 } } }
+                            )
+                            v.text("dupe-keeper-label", dupe_copy_label(d), label_st)
+                            v.space()
+                            v.text("dupe-keeper-tag", "Keep", muted_st)
+                        }
+                    } else {
+                        v.row_ix(d, ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                            let check_state: ui.kit.CheckState = if s.dupe_picked[d] {
+                                .Checked
+                            } else {
+                                .Unchecked
+                            }
+                            ui.kit.checkbox(
+                                mut v, "dupe-check-${d}", dupe_copy_label(d),
+                                check_state, .ToggleDupePick(d), th
+                            )
+                            v.space()
+                            v.text("dupe-size", "${DUPE_SIZES_MB[d]} MB", muted_st)
+                        }
+                    }
+                }
+            }
+        }
+        v.row("dupe-actions", ui.Box { align: .Center }) { mut v =>
+            v.text("dupe-picked-count", "${picked_count} selected", muted_st)
+            v.space()
+            ui.kit.button(
+                mut v, "remove-dupes", "Remove Selected",
+                ui.kit.ButtonStyle { kind: .Primary, disabled: picked_count == 0 },
+                th, .RemoveDupes
+            )
+        }
+    }
+}
+
+priv fn photo_color(i: u64) -> ui.Color {
+    if i == 1 {
+        ui.Color { r: 0.55, g: 0.35, b: 0.9, a: 1.0 }
+    } else if i == 2 {
+        ui.Color { r: 1.0, g: 0.45, b: 0.6, a: 1.0 }
+    } else if i == 3 {
+        ui.Color { r: 1.0, g: 0.6, b: 0.2, a: 1.0 }
+    } else if i == 4 {
+        ui.Color { r: 0.25, g: 0.75, b: 0.5, a: 1.0 }
+    } else if i == 5 {
+        ui.Color { r: 0.2, g: 0.55, b: 0.85, a: 1.0 }
+    } else {
+        ui.Color { r: 0.3, g: 0.65, b: 1.0, a: 1.0 }
+    }
+}
+
+priv fn photo_card(s: State, mut v: ui.View<Msg>, i: u64, t: ui.Theme, accent: ui.Color) {
+    let label_st = v.style(ui.Style {
+        color: .Some(t.text), font: ui.Font.sized(12.5, ui.FACE_MEDIUM)
+    })
+    let muted_st = v.style(ui.Style {
+        color: .Some(t.muted), font: ui.Font.sized(11.5, ui.FACE_REGULAR)
+    })
+    let picked_st = v.style(ui.Style {
+        color: .Some(accent), font: ui.Font.sized(11.5, ui.FACE_MEDIUM)
+    })
+    let border_color: ui.Color = if s.photo_picked[i] { accent } else { t.border }
+    let border_w: f32 = if s.photo_picked[i] { 2.0 } else { 1.0 }
+    let card_st = v.style(ui.Style {
+        radius: 12.0, corners: .Squircle, bg: .Some(t.surface)
+        border_w, border: .Some(border_color), clip_children: true
+        pad: ui.Insets.all(10.0)
+    })
+    let photo_st = v.style(ui.Style {
+        bg: .Some(photo_color(i)), radius: 8.0, clip_children: true
+    })
+    v.col("photo-card-${i}", ui.Box { style: card_st, w: .Fill, gap: 8.0 }) { mut v =>
+        v.on_click(.TogglePhotoPick(i))
+        if s.photo_removed[i] {
+            v.row("photo-removed", ui.Box { h: .Fixed(84.0), align: .Center, justify: .Center }) { mut v =>
+                v.icon(
+                    "photo-removed-icon", "checkmark.circle.fill",
+                    ui.Size { w: 28.0, h: 28.0 },
+                    ui.IconSpec { tint: .Color { color: t.muted } }
+                )
+            }
+            v.text("photo-name", PHOTO_NAMES[i], muted_st)
+            v.text("photo-state", "Removed", muted_st)
+        } else {
+            v.row("photo-area", ui.Box { style: photo_st, h: .Fixed(84.0), align: .Center, justify: .Center }) { mut v =>
+                v.icon(
+                    "photo-icon", "photo.fill", ui.Size { w: 30.0, h: 30.0 },
+                    ui.IconSpec { tint: .Color { color: white() } }
+                )
+            }
+            v.text("photo-name", PHOTO_NAMES[i], label_st)
+            v.text(
+                "photo-meta",
+                "${PHOTO_SIMILAR[i]}% similar · ${PHOTO_SIZES_MB[i]} MB",
+                muted_st
+            )
+            if s.photo_picked[i] {
+                v.text("photo-picked", "Selected", picked_st)
+            } else {
+                v.text("photo-hint", "Click to select", muted_st)
+            }
+        }
+    }
+}
+
+priv fn similar_photos_page(s: State, mut v: ui.View<Msg>, t: ui.Theme, th: ui.tokens.Theme, accent: ui.Color) {
+    let muted_st = v.style(ui.Style {
+        color: .Some(t.muted), font: ui.Font.sized(12.5, ui.FACE_REGULAR)
+    })
+    let picked_count: u64 = 0
+    for i in 0..6u64 {
+        if s.photo_picked[i] && !s.photo_removed[i] { picked_count += 1 }
+    }
+    v.col("similar-photos", ui.Box { gap: 16.0 }) { mut v =>
+        v.text(
+            "photos-intro",
+            "Near-identical shots grouped by look. Review them side by side; this tool never removes photos.",
+            muted_st
+        )
+        for r in 0..2u64 {
+            v.row_ix(r, ui.Box { gap: 14.0 }) { mut v =>
+                for c in 0..3u64 {
+                    photo_card(s, mut v, r * 3 + c, t, accent)
+                }
+            }
+        }
+        v.row("photos-actions", ui.Box { align: .Center }) { mut v =>
+            v.text("photos-picked-count", "${picked_count} selected", muted_st)
+            v.space()
+            ui.kit.button(
+                mut v, "reveal-photos", "Reveal Selected",
+                ui.kit.ButtonStyle { kind: .Secondary, disabled: picked_count == 0 },
+                th, .RevealPhotos
+            )
+        }
+    }
+}
+
+priv fn cat_name(dev: bool, i: u64) -> str {
+    if dev { DEV_NAMES[i] } else { CLEAN_NAMES[i] }
+}
+
+priv fn cat_size_gb(dev: bool, i: u64) -> u64 {
+    if dev { DEV_SIZES_GB[i] } else { CLEAN_SIZES_GB[i] }
+}
+
+priv fn cat_picked(s: State, dev: bool, i: u64) -> bool {
+    if dev { s.dev_picked[i] } else { s.clean_picked[i] }
+}
+
+priv fn cat_done(s: State, dev: bool, i: u64) -> bool {
+    if dev { s.dev_done[i] } else { s.clean_done[i] }
+}
+
+priv fn category_page(s: State, mut v: ui.View<Msg>, t: ui.Theme, th: ui.tokens.Theme, dev: bool) {
+    let label_st = v.style(ui.Style {
+        color: .Some(t.text), font: ui.Font.sized(13.5, ui.FACE_MEDIUM)
+    })
+    let muted_st = v.style(ui.Style {
+        color: .Some(t.muted), font: ui.Font.sized(12.5, ui.FACE_REGULAR)
+    })
+    let count: u64 = if dev { 4 } else { 5 }
+    let total_picked: u64 = 0
+    let total_left: u64 = 0
+    for i in 0..count {
+        if !cat_done(s, dev, i) {
+            total_left += cat_size_gb(dev, i)
+            if cat_picked(s, dev, i) { total_picked += cat_size_gb(dev, i) }
+        }
+    }
+    let card = card_style(mut v, t, s.animate_transitions)
+    let clean_msg: Msg = if dev { .CleanDevSelected } else { .CleanSelected }
+    v.col("category-page", ui.Box { gap: 16.0 }) { mut v =>
+        v.row("category-summary", ui.Box { style: card, pad: ui.Insets.all(16.0), gap: 12.0, align: .Center }) { mut v =>
+            v.icon(
+                "category-icon", "trash.fill", ui.Size { w: 26.0, h: 26.0 },
+                ui.IconSpec { tint: .Color { color: t.muted } }
+            )
+            v.col("category-summary-texts", ui.Box { gap: 1.0 }) { mut v =>
+                v.text("category-left", "${total_left} GB can be reclaimed", label_st)
+                v.text(
+                    "category-free",
+                    "${s.available_gb} GB available of ${TOTAL_DISK_GB} GB",
+                    muted_st
+                )
+            }
+        }
+        v.col("category-list", ui.Box { style: card, pad: ui.Insets.all(16.0), gap: 10.0 }) { mut v =>
+            for i in 0..count {
+                if i > 0 { ui.kit.divider_h(mut v, "cat-div-${i}", th) }
+                if cat_done(s, dev, i) {
+                    v.row_ix(i, ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                        v.icon(
+                            "cat-done-icon", "checkmark.circle.fill",
+                            ui.Size { w: 17.0, h: 17.0 },
+                            ui.IconSpec { tint: .Color { color: ui.Color { r: 0.2, g: 0.8, b: 0.45, a: 1.0 } } }
+                        )
+                        v.text("cat-name", cat_name(dev, i), muted_st)
+                        v.space()
+                        v.text("cat-state", "Cleaned", muted_st)
+                    }
+                } else {
+                    v.row_ix(i, ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                        let check_state: ui.kit.CheckState = if cat_picked(s, dev, i) {
+                            .Checked
+                        } else {
+                            .Unchecked
+                        }
+                        let pick_msg: Msg = if dev {
+                            .ToggleDevPick(i)
+                        } else {
+                            .ToggleCleanPick(i)
+                        }
+                        ui.kit.checkbox(
+                            mut v, "cat-check-${i}", cat_name(dev, i),
+                            check_state, pick_msg, th
+                        )
+                        v.space()
+                        v.text("cat-size", "${cat_size_gb(dev, i)} GB", muted_st)
+                    }
+                }
+            }
+        }
+        v.row("category-actions", ui.Box { align: .Center }) { mut v =>
+            v.text("category-picked", "${total_picked} GB selected", muted_st)
+            v.space()
+            ui.kit.button(
+                mut v, "clean-selected", "Clean Selected",
+                ui.kit.ButtonStyle { kind: .Primary, disabled: total_picked == 0 },
+                th, clean_msg
+            )
+        }
+    }
+}
+
+priv fn settings_page(s: State, mut v: ui.View<Msg>, t: ui.Theme, th: ui.tokens.Theme, accent: ui.Color) {
+    let label_st = v.style(ui.Style {
+        color: .Some(t.text), font: ui.Font.sized(13.5, ui.FACE_MEDIUM)
+    })
+    let muted_st = v.style(ui.Style {
+        color: .Some(t.muted), font: ui.Font.sized(12.5, ui.FACE_REGULAR)
+    })
+    let pct: u64 = (s.volume * 100.0).to_u64()
+    let card = card_style(mut v, t, s.animate_transitions)
+    v.col("settings", ui.Box { gap: 16.0 }) { mut v =>
+        v.col("settings-appearance", ui.Box { style: card, pad: ui.Insets.all(16.0), gap: 12.0 }) { mut v =>
+            v.text("appearance-label", "Appearance", label_st)
+            ui.kit.segments(
+                mut v, "appearance-segments", ["System", "Light", "Dark"],
+                s.appearance_mode, 300.0, th, |i| { .SetAppearance(i) }
+            )
+            ui.kit.divider_h(mut v, "settings-div-1", th)
+            v.text("accent-label", "Accent color", label_st)
+            ui.kit.segments(
+                mut v, "accent-segments", ["Blue", "Purple", "Pink", "Orange"],
+                s.accent, 300.0, th, |i| { .PickAccent(i) }
+            )
+            ui.kit.divider_h(mut v, "settings-div-2", th)
+            ui.kit.switch(
+                mut v, "reduce-motion", "Reduce motion",
+                s.reduce_motion, .ToggleReduceMotion, th
+            )
+        }
+        v.col("settings-general", ui.Box { style: card, pad: ui.Insets.all(16.0), gap: 12.0 }) { mut v =>
+            v.text("name-label", "Computer name", label_st)
+            v.field(
+                "computer-name", "", s.name,
+                ui.FieldSpec { w: .Fixed(320.0), h: .Fixed(32.0) },
+                |move text| { .NameChanged(text) }
+            )
+            v.text("name-note", "Shown at the top of the sidebar.", muted_st)
+            ui.kit.divider_h(mut v, "settings-div-3", th)
+            ui.kit.switch(
+                mut v, "notifications", "Notifications",
+                s.notifications, .ToggleNotifications, th
+            )
+            ui.kit.divider_h(mut v, "settings-div-4", th)
+            ui.kit.switch(mut v, "sounds", "Sound effects", s.sounds, .ToggleSounds, th)
+            ui.kit.divider_h(mut v, "settings-div-5", th)
+            ui.kit.switch(
+                mut v, "animate-transitions", "Animate interface transitions",
+                s.animate_transitions, .ToggleAnimateTransitions, th
+            )
+            ui.kit.divider_h(mut v, "settings-div-6", th)
+            ui.kit.switch(
+                mut v, "launch-at-login", "Launch at login",
+                s.launch_at_login, .ToggleLaunchAtLogin, th
+            )
+            ui.kit.divider_h(mut v, "settings-div-7", th)
+            v.row("fda-row", ui.Box { align: .Center }) { mut v =>
+                v.text("fda-label", "Full Disk Access", label_st)
+                v.space()
+                v.text("fda-value", "Sample build: not requested", muted_st)
+            }
+            ui.kit.divider_h(mut v, "settings-div-8", th)
+            v.text("volume-label", "Volume", label_st)
+            v.row("volume-row", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                ui.kit.slider(
+                    mut v, "volume", "Volume", s.volume,
+                    ui.kit.SliderSpec { min: 0.0, max: 1.0, step: 0.0, width: 300.0 },
+                    th, |x| { .VolumeChanged(x) }
+                )
+                v.text("volume-pct", "${pct}%", muted_st)
+            }
+        }
+        let _ = accent
+    }
+}
+
+priv fn toolbar(s: State, mut v: ui.View<Msg>, t: ui.Theme, th: ui.tokens.Theme) {
+    let brand_st = v.style(ui.Style {
+        color: .Some(t.text), font: ui.Font.sized(13.5, ui.FACE_SEMIBOLD)
+    })
+    let brand: str = if s.page == .Overview { "PureMac" } else { page_title(s.page) }
+    v.row("toolbar", ui.Box { pad: ui.Insets.xy(20.0, 10.0), gap: 8.0, align: .Center }) { mut v =>
+        if s.history_len > 0 {
+            ui.kit.icon_button(
+                mut v, "back", "Back", "chevron.left",
+                .Md, .Ghost, th, .GoBack
+            )
+        }
+        v.text("brand", brand, brand_st)
+        v.space()
+        ui.kit.icon_button(
+            mut v, "search", "Find a Tool", "magnifyingglass",
+            .Md, .Ghost, th, .ToggleFinder
+        )
+    }
+}
+
+priv fn status_bar(s: State, mut v: ui.View<Msg>, t: ui.Theme, th: ui.tokens.Theme, accent: ui.Color) {
+    let status_st = v.style(ui.Style {
+        color: .Some(t.text), font: ui.Font.sized(12.5, ui.FACE_REGULAR)
+    })
+    v.row("status-bar", ui.Box { pad: ui.Insets.xy(24.0, 10.0), gap: 8.0, align: .Center }) { mut v =>
+        v.icon(
+            "status-icon", "checkmark.circle.fill",
+            ui.Size { w: 16.0, h: 16.0 },
+            ui.IconSpec { tint: .Color { color: accent } }
+        )
+        v.text("status-text", s.status, status_st)
+        v.space()
+        ui.kit.button(
+            mut v, "dismiss-status", "Dismiss",
+            ui.kit.ButtonStyle { kind: .Ghost }, th, .DismissStatus
+        )
+    }
+}
+
+priv fn content(s: State, mut v: ui.View<Msg>, t: ui.Theme, th: ui.tokens.Theme, accent: ui.Color) {
+    let page_st = v.style(ui.Style {
+        pad: ui.Insets.all(24.0)
+        fade_enter: s.animate_transitions
+        enter_dy: if s.animate_transitions { 8.0 } else { 0.0 }
+    })
+    let page_key: str = "page-${page_ix(s.page)}"
+    v.col("content", ui.Box { h: .Fill }) { mut v =>
+        toolbar(s, mut v, t, th)
+        ui.kit.divider_h(mut v, "toolbar-divider", th)
+        v.scroll("page-scroll", ui.Box { h: .Fill }) { mut v =>
+            v.col(page_key, ui.Box { style: page_st, gap: 18.0 }) { mut v =>
+                if s.page != .Overview { page_header(s, mut v, t) }
+                match s.page {
+                    .Overview => { overview_page(s, mut v, t, th, accent) }
+                    .Protection => { protection_page(s, mut v, t, th, accent) }
+                    .Performance => { performance_page(s, mut v, t, th, accent) }
+                    .AppleFeatures => { apple_features_page(s, mut v, t, th) }
+                    .Uninstaller => { uninstaller_page(s, mut v, t, th) }
+                    .AppUpdates => { app_updates_page(s, mut v, t, th, accent) }
+                    .Leftovers => { leftovers_page(s, mut v, t, th, accent) }
+                    .SpaceExplorer => { space_explorer_page(s, mut v, t, th) }
+                    .DuplicateFinder => { duplicate_finder_page(s, mut v, t, th) }
+                    .SimilarPhotos => { similar_photos_page(s, mut v, t, th, accent) }
+                    .Cleanup => { category_page(s, mut v, t, th, false) }
+                    .DeveloperCleanup => { category_page(s, mut v, t, th, true) }
+                    .Settings => { settings_page(s, mut v, t, th, accent) }
+                }
+            }
+        }
+        if s.status.len() > 0 { status_bar(s, mut v, t, th, accent) }
+    }
+}
+
+priv fn finder_dialog(s: State, mut v: ui.View<Msg>, t: ui.Theme, th: ui.tokens.Theme, accent: ui.Color) {
+    let label_st = v.style(ui.Style {
+        color: .Some(t.text), font: ui.Font.sized(13.5, ui.FACE_REGULAR)
+    })
+    let field_st = v.style(ui.Style {
+        bg: .Some(t.subtle), radius: 8.0, pad: ui.Insets.xy(10.0, 6.0)
+    })
+    ui.kit.dialog(mut v, "find-tool", s.show_finder, "Find a Tool", th, .ToggleFinder) { mut v =>
+        v.col("finder-body", ui.Box { w: .Fixed(380.0), gap: 12.0 }) { mut v =>
+            v.field(
+                "finder-field", "Search tools", s.finder_query,
+                ui.FieldSpec { w: .Fill, h: .Fixed(34.0), style: field_st },
+                |move text| { .FinderQueryChanged(text) }
+            )
+            v.scroll("finder-list", ui.Box { h: .Fixed(260.0) }) { mut v =>
+                v.col("finder-rows", ui.Box { gap: 4.0 }) { mut v =>
+                    for i in 0..13u64 {
+                        let p: Page = PAGES[i]
+                        let title: str = page_title(p)
+                        if s.finder_query.len() == 0 || title.contains(s.finder_query) {
+                            let selected: bool = s.finder_page == p
+                            let row_bg: Option<ui.Color> = if selected { .Some(t.subtle) } else { .None }
+                            let row_st = v.style(ui.Style {
+                                radius: 8.0, bg: row_bg, pad: ui.Insets.xy(10.0, 8.0)
+                            })
+                            v.row_ix(i, ui.Box { style: row_st, gap: 10.0, align: .Center }) { mut v =>
+                                v.on_click(.FinderSelect(p))
+                                v.icon(
+                                    "finder-icon-${i}", page_icon(p),
+                                    ui.Size { w: 18.0, h: 18.0 },
+                                    ui.IconSpec { tint: .Color { color: page_icon_color(p) } }
+                                )
+                                v.text("finder-title", title, label_st)
+                                v.space()
+                                if selected {
+                                    v.icon(
+                                        "finder-check", "checkmark",
+                                        ui.Size { w: 16.0, h: 16.0 },
+                                        ui.IconSpec { tint: .Color { color: accent } }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            v.row("finder-actions", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                v.space()
+                ui.kit.button(
+                    mut v, "finder-cancel", "Cancel",
+                    ui.kit.ButtonStyle { kind: .Ghost }, th, .ToggleFinder
+                )
+                ui.kit.button(
+                    mut v, "finder-open", "Open",
+                    ui.kit.ButtonStyle { kind: .Primary }, th, .FinderOpen
+                )
+            }
+        }
+    }
+}
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    let th: ui.tokens.Theme = theme_of(s)
+    let t: ui.Theme = palette(s)
+    let accent: ui.Color = accent_color(s.accent)
+    let root = v.style(ui.Style { bg: .Some(t.bg) })
+    v.stack("root-stack", ui.Box { style: root, h: .Fill }) { mut v =>
+        v.col("root", ui.Box { h: .Fill }) { mut v =>
+            v.row("shell", ui.Box { h: .Fill }) { mut v =>
+                sidebar(s, mut v, t, th, accent)
+                ui.kit.divider_v(mut v, "shell-divider", th)
+                content(s, mut v, t, th, accent)
+            }
+            v.key(ui.KeyIn.Char { ch: 'q' }, ui.Mods { cmd: true }, .Quit)
+            v.key(ui.KeyIn.Char { ch: 'k' }, ui.Mods { cmd: true }, .ToggleFinder)
+            v.key(ui.KeyIn.Char { ch: '[' }, ui.Mods { cmd: true }, .GoBack)
+        }
+        finder_dialog(s, mut v, t, th, accent)
+    }
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, ui.desktop.Host.Live } {
+        ui.run("PureMac", 940.0, 660.0, State {}, draw, on)
+    }
+}
+
+test "sidebar group collapses and expands" {
+    let s = State {}
+    apply(mut s, .ToggleGroup(1))
+    assert s.groups_collapsed[1]
+    apply(mut s, .ToggleGroup(1))
+    assert !s.groups_collapsed[1]
+}
+
+test "finder opens on the current page and selection navigates" {
+    let s = State {}
+    apply(mut s, .Select(.Protection))
+    apply(mut s, .ToggleFinder)
+    assert s.show_finder
+    assert s.finder_page == .Protection
+    apply(mut s, .FinderQueryChanged("clean"))
+    assert s.finder_query == "clean"
+    apply(mut s, .FinderSelect(.Cleanup))
+    apply(mut s, .FinderOpen)
+    assert !s.show_finder
+    assert s.finder_query == ""
+    assert s.page == .Cleanup
+}
+
+test "smart scan ticks to completion" {
+    let s = State {}
+    apply(mut s, .StartScan)
+    assert s.scan_active
+    for _ in 0..7u64 { apply(mut s, .ScanTick) }
+    assert !s.scan_active
+    assert s.scan_done
+    assert s.scan_progress == 1.0
+}
+
+test "smart clean reclaims every category once" {
+    let s = State {}
+    let before: u64 = s.available_gb
+    apply(mut s, .CleanSmart)
+    assert s.available_gb == before + 40
+    assert purgeable_gb(s) == 0
+    apply(mut s, .CleanSmart)
+    assert s.available_gb == before + 40
+}
+
+test "protection scan ticks to completion" {
+    let s = State {}
+    apply(mut s, .StartProtectionScan)
+    for _ in 0..5u64 { apply(mut s, .ProtectionTick) }
+    assert s.protection_done
+    assert !s.protection_scanning
+}
+
+test "uninstaller removes picked apps and updates counts" {
+    let s = State {}
+    apply(mut s, .ToggleAppPick(0))
+    apply(mut s, .ToggleAppPick(1))
+    apply(mut s, .RemovePickedApps)
+    assert s.removed_apps[0]
+    assert s.removed_apps[1]
+    assert apps_remaining(s) == 6
+    assert apps_picked_count(s) == 0
+}
+
+test "app updates can be applied one by one and all at once" {
+    let s = State {}
+    assert updates_pending(s) == 6
+    apply(mut s, .UpdateApp(0))
+    assert updates_pending(s) == 5
+    apply(mut s, .UpdateAllApps)
+    assert updates_pending(s) == 0
+}
+
+test "leftovers are cleaned only for the selected app" {
+    let s = State {}
+    apply(mut s, .SelectLeftoverApp(3))
+    apply(mut s, .RemoveLeftovers)
+    assert s.leftovers_cleaned[3]
+    assert !s.leftovers_cleaned[0]
+}
+
+test "cleanup adds reclaimed space exactly once" {
+    let s = State {}
+    apply(mut s, .ToggleCleanPick(0))
+    apply(mut s, .ToggleCleanPick(1))
+    apply(mut s, .CleanSelected)
+    assert s.clean_done[1]
+    assert s.available_gb == 96 + 2
+    apply(mut s, .CleanSelected)
+    assert s.available_gb == 96 + 2
+}
+
+test "free memory drops usage and refresh cycles values" {
+    let s = State {}
+    apply(mut s, .FreeMemory)
+    assert s.memory_used_pct == 46
+    apply(mut s, .RefreshPerformance)
+    assert s.memory_used_pct == 82
+    apply(mut s, .RefreshPerformance)
+    assert s.memory_used_pct == 64
+}
+
+test "appearance mode accent and naming still work" {
+    let s = State {}
+    apply(mut s, .SetAppearance(1))
+    assert s.appearance_mode == 1
+    apply(mut s, .SetAppearance(2))
+    assert s.appearance_mode == 2
+    apply(mut s, .PickAccent(3))
+    assert s.accent == 3
+    apply(mut s, .NameChanged("Studio Mac"))
+    assert s.name == "Studio Mac"
+}
+
+test "back navigation pops the page history" {
+    let s = State {}
+    apply(mut s, .Select(.Protection))
+    apply(mut s, .Select(.Cleanup))
+    assert s.page == .Cleanup
+    apply(mut s, .GoBack)
+    assert s.page == .Protection
+    apply(mut s, .GoBack)
+    assert s.page == .Overview
+    apply(mut s, .GoBack)
+    assert s.page == .Overview
+}
+
+test "space selection and duplicate removal update state" {
+    let s = State {}
+    apply(mut s, .SelectSpace(3))
+    assert s.space_selected == 3
+    apply(mut s, .ToggleDupePick(1))
+    apply(mut s, .RemoveDupes)
+    assert s.dupe_removed[1]
+    assert !s.dupe_removed[0]
+}

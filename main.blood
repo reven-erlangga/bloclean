@@ -1,6 +1,6 @@
-namespace blood_sample
+namespace bloclean
 
-// PureMac: a macOS cleaner-style desktop sample built with Blood's native
+// BlooClean Manager: a macOS cleaner-style desktop app built with Blood's native
 // `ui` package (GPU windows, SF Symbols, native file panels via
 // `ui.desktop`). All data shown is sample data; the state machine behind
 // every page is real and unit-tested through the pure `apply` reducer.
@@ -695,7 +695,7 @@ priv fn page_subtitle(page: Page) -> str {
         .SimilarPhotos => "Likely matches side by side. Similarity is an estimate, so photos are never removed here."
         .Cleanup => "Caches, logs, trash, and other removable items."
         .DeveloperCleanup => "DerivedData, build caches, and old archives."
-        .Settings => "Make PureMac feel like your Mac."
+        .Settings => "Make BlooClean feel like your Mac."
     }
 }
 
@@ -1295,7 +1295,7 @@ priv fn protection_page(s: State, mut v: ui.View<Msg>, t: ui.Theme, th: ui.token
             }
             v.text(
                 "checks-note",
-                "A failed or unavailable check stays unknown, as in PureMac.",
+                "A failed or unavailable check stays unknown.",
                 muted_st
             )
         }
@@ -1653,7 +1653,7 @@ priv fn apple_features_page(s: State, mut v: ui.View<Msg>, t: ui.Theme, th: ui.t
         if s.apple_tab == 0 {
             v.text(
                 "apple-note",
-                "Changes are made in Apple's settings. PureMac does not detect or verify whether a feature is enabled.",
+                "Changes are made in Apple's settings. BlooClean does not detect or verify whether a feature is enabled.",
                 muted_st
             )
             v.field(
@@ -1814,7 +1814,7 @@ priv fn app_updates_page(s: State, mut v: ui.View<Msg>, t: ui.Theme, th: ui.toke
                 v.text("updates-count", "${pending} updates available", label_st)
                 v.text(
                     "updates-sub",
-                    "Homebrew casks only in PureMac. Other apps are managed by the App Store.",
+                    "Homebrew casks only in BlooClean. Other apps are managed by the App Store.",
                     muted_st
                 )
             }
@@ -2444,7 +2444,7 @@ priv fn toolbar(s: State, mut v: ui.View<Msg>, t: ui.Theme, th: ui.tokens.Theme)
     let brand_st = v.style(ui.Style {
         color: .Some(t.text), font: ui.Font.sized(13.5, ui.FACE_SEMIBOLD)
     })
-    let brand: str = if s.page == .Overview { "PureMac" } else { page_title(s.page) }
+    let brand: str = if s.page == .Overview { "BlooClean" } else { page_title(s.page) }
     v.row("toolbar", ui.Box { pad: ui.Insets.xy(20.0, 10.0), gap: 8.0, align: .Center }) { mut v =>
         if s.history_len > 0 {
             ui.kit.icon_button(
@@ -2597,7 +2597,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
 
 pub fn main() -> u8 {
     provide { ui.WindowHost, ui.desktop.Host.Live } {
-        ui.run("PureMac", 940.0, 660.0, State {}, draw, on)
+        ui.run("BlooClean", 940.0, 660.0, State {}, draw, on)
     }
 }
 

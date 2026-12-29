@@ -80,7 +80,8 @@ Quit with the red traffic-light button or Cmd-Q.
 
 ## Roadmap
 
-- Rename the prototype UI branding from PureMac to BlooClean everywhere.
+- Grow the sample data into real read-only system data (installed apps,
+  folder sizes, snapshot dates).
 - Enumerate real `/Applications` and folder sizes (read-only first).
 - Trash-based removal when Blood's desktop APIs grow support for it.
 - Signed, notarized releases.

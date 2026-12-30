@@ -69,6 +69,33 @@ blood run
 
 Quit with the red traffic-light button or Cmd-Q.
 
+### Linux AppImage
+
+Blood also builds on Linux x86_64 (Wayland/X11 via the `ui` package), so
+BlooClean can be packaged as an AppImage:
+
+```sh
+# needs: Blood toolchain + clang 19+ on PATH, a Vulkan driver, and
+# wgpu-native v29 unpacked at ~/.local/wgpu-native (include/webgpu/ +
+# lib/libwgpu_native.so) — see pkg/ui/README.md "Linux: install
+# wgpu-native outside the system search paths". Without wgpu-native the
+# binary builds but ui.run exits 2 at launch.
+sh packaging/appimage/build-appimage.sh
+./BlooClean-x86_64.AppImage
+```
+
+The build goes through the documented `BLOOD_CC` wrapper (`./wgpu-clang`)
+when wgpu-native is present at that prefix; `libwgpu_native.so` is then
+bundled into the AppImage by linuxdeploy.
+
+The script builds `build/BlooClean`, bundles its Wayland/X11 libraries
+with `linuxdeploy`, and packs `BlooClean-x86_64.AppImage` (tools are
+downloaded on demand into `packaging/appimage/tools/`).
+
+> **Caveat:** the UI copy still says Mac/Finder and several pages show
+> sample macOS data — on Linux it runs the same prototype window, it is
+> not yet a Linux-native cleaner.
+
 ## Layout
 
 - `main.blood` — the whole app: the `State`/`Msg` model, a pure `apply`

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=BlooClean
+GenericName=Cleaner
+Comment=Smart Scan, cleanup and app management for your desktop
+Exec=BlooClean
+Icon=bloclean
+Terminal=false
+Categories=Utility;System;Monitor;
+StartupWMClass=BlooClean

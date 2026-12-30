@@ -5,7 +5,579 @@ namespace blood_sample
 // `ui.desktop`). All data shown is sample data; the state machine behind
 // every page is real and unit-tested through the pure `apply` reducer.
 
-const TOTAL_DISK_GB: u64 = 512
+// Every disk shown on Overview, using the real partitions on this machine
+// (lsblk/df). Sizes and free space are read at startup by `load_disk_facts`
+// and fall back to these measured byte values if a command cannot run.
+const DISK_NAMES: [str; 4] = [
+    "wildos-root", "Data", "My Program", "wildos-boot"
+]
+const DISK_SUBS: [str; 4] = [
+    "nvme0n1p3 · / · startup disk", "sdb1 · /mnt/Data", "sda2 · not mounted", "nvme0n1p2 · /boot"
+]
+const GIB: u64 = 1073741824
+const MIB: u64 = 1048576
+
+priv fn parse_numbers(text: str) -> Vec<u64> {
+    let nums: Vec<u64> = Vec.new()
+    let cur: u64 = 0
+    let have: bool = false
+    for b in std.bytes.of_str(text) {
+        if b >= 48u8 && b <= 57u8 {
+            cur = cur * 10u64 + (b - 48u8).to_u64()
+            have = true
+        } else if have {
+            nums.push(cur)
+            cur = 0
+            have = false
+        }
+    }
+    if have { nums.push(cur) }
+    nums
+}
+
+priv fn last_n(text: str, n: u64) -> Vec<u64> {
+    let all: Vec<u64> = parse_numbers(text)
+    let out: Vec<u64> = Vec.new()
+    if all.len() >= n {
+        for i in (all.len() - n)..all.len() {
+            out.push(all[i])
+        }
+    }
+    out
+}
+
+// Formats bytes the way `df -h` rounds: whole GB above 1 GiB, MB below.
+priv fn fmt_bytes(b: u64) -> str {
+    if b >= GIB {
+        let g: u64 = (b + GIB - 1u64) / GIB
+        "${g} GB"
+    } else {
+        let m: u64 = (b + MIB - 1u64) / MIB
+        "${m} MB"
+    }
+}
+
+priv fn run_out(program: str, args: [str]) -> str needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    for a in args {
+        std.sys.arg(mut cmd, a)
+    }
+    let out: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    if out is .Some(o) {
+        o.stdout
+    } else {
+        ""
+    }
+}
+
+priv fn load_disk_facts(mut s: State) needs { std.sys.Process } {
+    let root: Vec<u64> = last_n(run_out("df", ["-B1", "--output=size,used,avail", "/"]), 3)
+    if root.len() == 3u64 {
+        s.disk_total_b[0] = root[0]
+        s.disk_used_b[0] = root[1]
+        s.disk_free_b[0] = root[2]
+        s.available_gb = (root[2] + GIB - 1u64) / GIB
+    }
+    let data: Vec<u64> = last_n(run_out("df", ["-B1", "--output=size,used,avail", "/mnt/Data"]), 3)
+    if data.len() == 3u64 {
+        s.disk_total_b[1] = data[0]
+        s.disk_used_b[1] = data[1]
+        s.disk_free_b[1] = data[2]
+        s.disk_mounted[1] = true
+    }
+    let boot: Vec<u64> = last_n(run_out("df", ["-B1", "--output=size,used,avail", "/boot"]), 3)
+    if boot.len() == 3u64 {
+        s.disk_total_b[3] = boot[0]
+        s.disk_used_b[3] = boot[1]
+        s.disk_free_b[3] = boot[2]
+        s.disk_mounted[3] = true
+    }
+    let prog: Vec<u64> = last_n(run_out("lsblk", ["-b", "-dn", "-o", "SIZE", "/dev/sda2"]), 1)
+    if prog.len() == 1u64 {
+        s.disk_total_b[2] = prog[0]
+    }
+}
+
+// ---- Protection: one audit for Linux, macOS and Windows ------------------
+// `current_platform` picks the running OS at compile/run time, and every
+// safeguard label/value, permission chip and browser guide below is chosen
+// per platform. The icons are all names from the ui icon library
+// (ui/ui_icons.h `k_ui_icon_map`), drawn through `v.icon`.
+@derive(Eq, Show, Copy)
+pub enum Platform {
+    MacOs,
+    Linux,
+    Windows,
+}
+
+pub fn current_platform() -> Platform {
+    if std.os.macos() {
+        .MacOs
+    } else if std.os.windows() {
+        .Windows
+    } else {
+        .Linux
+    }
+}
+
+pub fn platform_name(p: Platform) -> str {
+    match p {
+        .MacOs => "macOS"
+        .Linux => "Linux"
+        .Windows => "Windows"
+    }
+}
+
+pub fn platform_icon(p: Platform) -> str {
+    match p {
+        .MacOs => "house.fill"
+        .Linux => "terminal.fill"
+        .Windows => "rectangle.split.2x1.fill"
+    }
+}
+
+pub fn protection_check_label(p: Platform, i: u64) -> str {
+    match p {
+        .MacOs => {
+            if i == 0 { "Gatekeeper" } else if i == 1 { "FileVault" } else if i == 2 { "Firewall" } else if i == 3 { "System Integrity Protection" } else { "XProtect Metadata" }
+        }
+        .Linux => {
+            if i == 0 { "Firewall (ufw / nftables)" } else if i == 1 { "AppArmor / SELinux" } else if i == 2 { "Disk encryption (LUKS)" } else if i == 3 { "Secure Boot" } else { "Automatic updates" }
+        }
+        .Windows => {
+            if i == 0 { "Microsoft Defender" } else if i == 1 { "Windows Firewall" } else if i == 2 { "BitLocker" } else if i == 3 { "Secure Boot" } else { "Windows Update" }
+        }
+    }
+}
+
+// Default values per platform; on Linux `load_protection_facts` replaces them
+// with what this machine actually reports (ufw/nft, AppArmor/SELinux, LUKS,
+// Secure Boot, unattended-upgrades).
+pub fn protection_check_default(p: Platform, i: u64) -> str {
+    match p {
+        .MacOs => {
+            if i == 3 { "Enabled" } else if i == 4 { "Up to date" } else { "On" }
+        }
+        .Linux => "Unknown",
+        .Windows => {
+            if i == 4 { "Up to date" } else if i == 3 { "Enabled" } else { "On" }
+        }
+    }
+}
+
+pub fn protection_desc(p: Platform) -> str {
+    match p {
+        .MacOs => "The audit reads current settings and does not change your Mac. It is a configuration review, not a malware scan."
+        .Linux => "The audit reads current settings and does not change your Linux system. It is a configuration review, not a malware scan."
+        .Windows => "The audit reads current settings and does not change your Windows PC. It is a configuration review, not a malware scan."
+    }
+}
+
+pub fn permission_label(p: Platform, i: u64) -> str {
+    match p {
+        .MacOs => {
+            if i == 0 { "Full Disk Access" } else if i == 1 { "Location" } else if i == 2 { "Camera" } else { "Microphone" }
+        }
+        .Linux => {
+            if i == 0 { "Home folder" } else if i == 1 { "Location" } else if i == 2 { "Camera" } else { "Microphone" }
+        }
+        .Windows => {
+            if i == 0 { "File system" } else if i == 1 { "Location" } else if i == 2 { "Camera" } else { "Microphone" }
+        }
+    }
+}
+
+// Library icon names for the four permission chips.
+pub fn permission_icon(i: u64) -> str {
+    if i == 0 {
+        "folder.fill"
+    } else if i == 1 {
+        "pin.fill"
+    } else if i == 2 {
+        "eye"
+    } else {
+        "message.fill"
+    }
+}
+
+pub fn browser_primary_label(p: Platform) -> str {
+    match p {
+        .MacOs => "Safari privacy guide"
+        .Linux => "Firefox privacy guide"
+        .Windows => "Edge privacy guide"
+    }
+}
+
+pub fn browser_note(p: Platform) -> str {
+    match p {
+        .MacOs => "Safari: Settings > Privacy"
+        .Linux => "Firefox: Settings > Privacy & Security"
+        .Windows => "Edge: Settings > Privacy, search, and services"
+    }
+}
+
+pub fn browser_guide_url(p: Platform, i: u64) -> str {
+    if i == 0 {
+        match p {
+            .MacOs => "https://support.apple.com/guide/safari"
+            .Linux => "https://support.mozilla.org/en-US/kb/firefox-protection"
+            .Windows => "https://support.microsoft.com/microsoft-edge"
+        }
+    } else {
+        "https://support.google.com/chrome"
+    }
+}
+
+// Fills the five Linux safeguard values from the real system; other platforms
+// keep their default values.
+priv fn load_protection_facts(mut s: State) needs { std.sys.Process } {
+    if current_platform() != .Linux {
+        return
+    }
+    let ufw: str = run_out("ufw", ["status"])
+    if std.text.contains(ufw, "Status: active") {
+        s.check_status[0] = "Active (ufw)"
+    } else if std.text.contains(ufw, "Status: inactive") {
+        s.check_status[0] = "Inactive"
+    } else {
+        let nft: str = run_out("nft", ["list", "ruleset"])
+        s.check_status[0] = if nft.len() > 0u64 { "Active (nftables)" } else { "Unknown" }
+    }
+    let selinux: str = run_out("getenforce", [])
+    if std.text.contains(selinux, "Enforcing") {
+        s.check_status[1] = "SELinux enforcing"
+    } else if std.text.contains(selinux, "Permissive") {
+        s.check_status[1] = "SELinux permissive"
+    } else {
+        let aa: str = run_out("cat", ["/sys/module/apparmor/parameters/enabled"])
+        if std.text.contains(aa, "Y") {
+            s.check_status[1] = "AppArmor enabled"
+        } else {
+            s.check_status[1] = "Unknown"
+        }
+    }
+    let types: str = run_out("lsblk", ["-n", "-o", "TYPE"])
+    s.check_status[2] = if std.text.contains(types, "crypt") { "LUKS enabled" } else { "Not detected" }
+    let sb: str = run_out("mokutil", ["--sb-state"])
+    if std.text.contains(sb, "SecureBoot enabled") {
+        s.check_status[3] = "Enabled"
+    } else if std.text.contains(sb, "SecureBoot disabled") {
+        s.check_status[3] = "Disabled"
+    } else {
+        s.check_status[3] = "Unknown"
+    }
+    let upd: str = std.text.trim(run_out("systemctl", ["is-enabled", "unattended-upgrades"]))
+    s.check_status[4] = if std.text.contains(upd, "enabled") { "Enabled" } else { "Unknown" }
+}
+
+// ---- move_fluid: a tiny deterministic droplet simulation ----------------
+// Real code, also used live by the Overview hero canvas: SPRAY droplets are
+// simulated in two halves that share momentum, orbit the field centre, and
+// drift under velocity (+ an attracting hand) inside the panel bounds.
+const SPRAY: u64 = 1024
+const FLUID_W: f32 = 300.0
+const FLUID_H: f32 = 200.0
+// One canvas box emits at most 256 strokes, so the 2048 droplets are painted
+// across 8 stacked layers of 256 dots each, plus one gloss layer on top.
+const FLUID_LAYERS: u64 = 8
+
+@derive(Copy)
+pub struct Particle {
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub vx: f32 = 0.0
+    pub vy: f32 = 0.0
+}
+
+@derive(Copy)
+pub struct Hand {
+    pub x: f32 = 138.0
+    pub y: f32 = 100.0
+    pub active: bool = false
+}
+
+pub fn reach(n: u64) -> f32 {
+    5.0 + std.f32.sqrt(n.to_f32()) * 0.2
+}
+
+pub fn share_momentum(mut drops: [Particle], radius: f32) {
+    let n: u64 = drops.len()
+    if n == 0 {
+        return
+    }
+    let vx0: Vec<f32> = Vec.new()
+    let vy0: Vec<f32> = Vec.new()
+    for i in 0..n {
+        vx0.push(drops[i].vx)
+        vy0.push(drops[i].vy)
+    }
+    let cell: f32 = if radius > 0.01 { radius } else { 1.0 }
+    let cols: u64 = (FLUID_W / cell).to_u64() + 2
+    let rows: u64 = (FLUID_H / cell).to_u64() + 2
+    let head: Vec<u64> = Vec.new()
+    for _c in 0..(cols * rows) {
+        head.push(std.u64.MAX)
+    }
+    let next: Vec<u64> = Vec.new()
+    for i in 0..n {
+        let cx: u64 = (drops[i].x / cell).to_u64() + 1
+        let cy: u64 = (drops[i].y / cell).to_u64() + 1
+        let cxx: u64 = if cx >= cols { cols - 1 } else { cx }
+        let cyy: u64 = if cy >= rows { rows - 1 } else { cy }
+        let b: u64 = cyy * cols + cxx
+        next.push(head[b])
+        head[b] = i
+    }
+    for i in 0..n {
+        let sx: f32 = vx0[i]
+        let sy: f32 = vy0[i]
+        let count: f32 = 1.0
+        let cx: u64 = (drops[i].x / cell).to_u64() + 1
+        let cy: u64 = (drops[i].y / cell).to_u64() + 1
+        let cxx: u64 = if cx >= cols { cols - 1 } else { cx }
+        let cyy: u64 = if cy >= rows { rows - 1 } else { cy }
+        let x0: u64 = if cxx > 0 { cxx - 1 } else { 0 }
+        let y0: u64 = if cyy > 0 { cyy - 1 } else { 0 }
+        let x1: u64 = if cxx + 1 >= cols { cols - 1 } else { cxx + 1 }
+        let y1: u64 = if cyy + 1 >= rows { rows - 1 } else { cyy + 1 }
+        for by in y0..(y1 + 1) {
+            for bx in x0..(x1 + 1) {
+                let j: u64 = head[by * cols + bx]
+                while j != std.u64.MAX {
+                    if j != i {
+                        let dx: f32 = drops[j].x - drops[i].x
+                        let dy: f32 = drops[j].y - drops[i].y
+                        if dx * dx + dy * dy <= radius * radius {
+                            sx += vx0[j]
+                            sy += vy0[j]
+                            count += 1.0
+                        }
+                    }
+                    j = next[j]
+                }
+            }
+        }
+        drops[i].vx = sx / count
+        drops[i].vy = sy / count
+    }
+}
+
+pub fn orbit(mut drops: [Particle], time: f32) {
+    let cx: f32 = FLUID_W / 2.0
+    let cy: f32 = FLUID_H / 2.0
+    let ang: f32 = 0.006 + 0.002 * std.f32.sin(time * 0.7)
+    for i in 0..drops.len() {
+        let dx: f32 = drops[i].x - cx
+        let dy: f32 = drops[i].y - cy
+        let ca: f32 = std.f32.cos(ang)
+        let sa: f32 = std.f32.sin(ang)
+        drops[i].x = cx + dx * ca - dy * sa
+        drops[i].y = cy + dx * sa + dy * ca
+    }
+}
+
+pub fn drift(mut drops: [Particle], hand: Hand, time: f32, dt: f32) {
+    for i in 0..drops.len() {
+        if hand.active {
+            let dx: f32 = hand.x - drops[i].x
+            let dy: f32 = hand.y - drops[i].y
+            let d2: f32 = dx * dx + dy * dy
+            if d2 < 8100.0 && d2 > 0.01 {
+                let d: f32 = std.f32.sqrt(d2)
+                drops[i].vx += (dx / d) * 22.0 * dt
+                drops[i].vy += (dy / d) * 22.0 * dt
+            }
+        }
+        drops[i].vy += std.f32.sin(time * 1.3 + i.to_f32() * 0.37) * 2.0 * dt
+        drops[i].x += drops[i].vx * dt
+        drops[i].y += drops[i].vy * dt
+        if drops[i].x < 2.0 {
+            drops[i].x = 2.0
+            drops[i].vx = -drops[i].vx * 0.8
+        }
+        if drops[i].x > FLUID_W - 2.0 {
+            drops[i].x = FLUID_W - 2.0
+            drops[i].vx = -drops[i].vx * 0.8
+        }
+        if drops[i].y < 2.0 {
+            drops[i].y = 2.0
+            drops[i].vy = -drops[i].vy * 0.8
+        }
+        if drops[i].y > FLUID_H - 2.0 {
+            drops[i].y = FLUID_H - 2.0
+            drops[i].vy = -drops[i].vy * 0.8
+        }
+    }
+}
+
+pub fn move_fluid(
+    mut drops: [Particle],
+    hand: Hand,
+    time: f32,
+    dt: f32,
+) {
+    let radius = reach(drops.len())
+    let n = SPRAY
+    share_momentum(mut drops[..n], radius)
+    share_momentum(mut drops[n..], radius)
+    orbit(mut drops[..n], time)
+    drift(mut drops, hand, time, dt)
+}
+
+// Deterministic starting field: 2048 particles sampled (by rejection, with a
+// sin-hash) inside a two-lobe blob like a blood sample settling, plus a few
+// satellite droplets. Velocities start as a gentle tangential swirl.
+pub fn droplet_field() -> Vec<Particle> {
+    let drops: Vec<Particle> = Vec.new()
+    let i: u64 = 0
+    while drops.len() < SPRAY * 2 - 16 {
+        let t: f32 = i.to_f32() * 0.6180339
+        let u1: f32 = std.f32.sin(t * 12.9898) * 43758.5453
+        let u2: f32 = std.f32.sin(t * 78.233 + 4.7) * 12543.123
+        let au1: f32 = if u1 < 0.0 { -u1 } else { u1 }
+        let au2: f32 = if u2 < 0.0 { -u2 } else { u2 }
+        let fx: f32 = au1 - au1.to_u64().to_f32()
+        let fy: f32 = au2 - au2.to_u64().to_f32()
+        i += 1
+        let x: f32 = fx * FLUID_W
+        let y: f32 = fy * FLUID_H
+        let ea: f32 = (x - 110.0) * (x - 110.0) / (80.0 * 80.0) + (y - 98.0) * (y - 98.0) / (38.0 * 38.0)
+        let eb: f32 = (x - 208.0) * (x - 208.0) / (58.0 * 58.0) + (y - 108.0) * (y - 108.0) / (44.0 * 44.0)
+        if ea <= 1.0 || eb <= 1.0 {
+            let dx: f32 = x - FLUID_W / 2.0
+            let dy: f32 = y - FLUID_H / 2.0
+            drops.push(Particle {
+                x: x
+                y: y
+                vx: -dy * 0.02 + std.f32.sin(t * 9.0) * 1.5
+                vy: dx * 0.02 + std.f32.cos(t * 7.0) * 1.5
+            })
+        }
+    }
+    for k in 0..16u64 {
+        let a: f32 = k.to_f32() * 2.39996
+        let r: f32 = 86.0 + (k % 5u64).to_f32() * 13.0
+        drops.push(Particle {
+            x: FLUID_W / 2.0 + std.f32.cos(a) * r
+            y: FLUID_H / 2.0 + std.f32.sin(a) * r * 0.62
+            vx: -std.f32.sin(a) * 2.0
+            vy: std.f32.cos(a) * 2.0
+        })
+    }
+    drops
+}
+
+priv fn grain(i: u64) -> f32 {
+    let v: f32 = std.f32.sin(i.to_f32() * 12.9898)
+    let a: f32 = if v < 0.0 { -v } else { v }
+    let f: f32 = a * 100.0
+    f - f.to_u64().to_f32()
+}
+
+priv fn fluid_mix(a: ui.Color, b: ui.Color, t: f32) -> ui.Color {
+    let k: f32 = if t < 0.0 { 0.0 } else if t > 1.0 { 1.0 } else { t }
+    ui.Color {
+        r: a.r + (b.r - a.r) * k
+        g: a.g + (b.g - a.g) * k
+        b: a.b + (b.b - a.b) * k
+        a: 1.0
+    }
+}
+
+// Paints one 256-droplet layer of the fluid: round dots with per-droplet grain
+// shading (deep maroon body, blood-red mid, hot pink speckles, near-white glints).
+priv fn paint_fluid_layer(mut c: ui.canvas.Ctx, drops: [Particle], layer: u64) {
+    let deep: ui.Color = blood_deep()
+    let red: ui.Color = blood_red()
+    let bright: ui.Color = blood_bright()
+    let hot: ui.Color = ui.Color.from_rgb(0xffd0d6u32, 1.0)
+    let from: u64 = layer * 256u64
+    let end: u64 = if from + 256u64 > drops.len() { drops.len() } else { from + 256u64 }
+    let idx: u64 = from
+    while idx < end {
+        let p: Particle = drops[idx]
+        let h: f32 = grain(idx)
+        let ny: f32 = p.y / FLUID_H
+        let light: f32 = 0.08 + 0.34 * (1.0 - ny) + 0.58 * (h - 0.5)
+        let col: ui.Color = if light < 0.5 {
+            fluid_mix(deep, red, light * 2.0)
+        } else if light < 0.9 {
+            fluid_mix(red, bright, (light - 0.5) * 2.5)
+        } else {
+            hot
+        }
+        let st = ui.canvas.StrokeStyle { width: 4.4 + h * 1.9, ink: col, caps: ui.CAP_ROUND }
+        ui.canvas.Ctx.line(mut c, ui.canvas.Pt.new(p.x, p.y), ui.canvas.Pt.new(p.x + 0.05, p.y), st)
+        idx += 1
+    }
+}
+
+// Glossy highlights follow the centroid of each lobe so the sheen stays on the
+// surface as the fluid orbits and drifts.
+priv fn paint_fluid_gloss(mut c: ui.canvas.Ctx, drops: [Particle]) {
+    let n: u64 = drops.len()
+    let half: u64 = SPRAY
+    if n <= half {
+        return
+    }
+    let sx1: f32 = 0.0
+    let sy1: f32 = 0.0
+    let sx2: f32 = 0.0
+    let sy2: f32 = 0.0
+    let cnt1: f32 = 0.0
+    let cnt2: f32 = 0.0
+    for i in 0..n {
+        if drops[i].x < FLUID_W / 2.0 {
+            sx1 += drops[i].x
+            sy1 += drops[i].y
+            cnt1 += 1.0
+        } else {
+            sx2 += drops[i].x
+            sy2 += drops[i].y
+            cnt2 += 1.0
+        }
+    }
+    if cnt1 < 1.0 || cnt2 < 1.0 {
+        return
+    }
+    let cx1: f32 = sx1 / cnt1
+    let cy1: f32 = sy1 / cnt1
+    let cx2: f32 = sx2 / cnt2
+    let cy2: f32 = sy2 / cnt2
+    let hi: ui.Color = ui.Color.from_rgb(0xfff6f7u32, 0.94)
+    let soft: ui.Color = ui.Color.from_rgb(0xffd2d8u32, 0.62)
+    let g1 = ui.canvas.StrokeStyle { width: 8.0, ink: hi, caps: ui.CAP_ROUND }
+    ui.canvas.Ctx.quad_bezier(
+        mut c,
+        ui.canvas.Pt.new(cx1 - 32.0, cy1 - 2.0),
+        ui.canvas.Pt.new(cx1 - 24.0, cy1 - 24.0),
+        ui.canvas.Pt.new(cx1 - 2.0, cy1 - 22.0),
+        g1
+    )
+    let g2 = ui.canvas.StrokeStyle { width: 4.6, ink: soft, caps: ui.CAP_ROUND }
+    ui.canvas.Ctx.quad_bezier(
+        mut c,
+        ui.canvas.Pt.new(cx1 - 39.0, cy1 + 9.0),
+        ui.canvas.Pt.new(cx1 - 38.0, cy1 - 4.0),
+        ui.canvas.Pt.new(cx1 - 27.0, cy1 - 11.0),
+        g2
+    )
+    let g3 = ui.canvas.StrokeStyle { width: 6.4, ink: soft, caps: ui.CAP_ROUND }
+    ui.canvas.Ctx.quad_bezier(
+        mut c,
+        ui.canvas.Pt.new(cx2 - 24.0, cy2 - 10.0),
+        ui.canvas.Pt.new(cx2 - 12.0, cy2 - 27.0),
+        ui.canvas.Pt.new(cx2 + 8.0, cy2 - 22.0),
+        g3
+    )
+    let g4 = ui.canvas.StrokeStyle { width: 2.6, ink: hi, caps: ui.CAP_ROUND }
+    ui.canvas.Ctx.line(
+        mut c,
+        ui.canvas.Pt.new(cx1 - 25.0, cy1 - 18.0),
+        ui.canvas.Pt.new(cx1 - 20.0, cy1 - 22.0),
+        g4
+    )
+}
 
 const APP_NAMES: [str; 8] = [
     "Slack", "Zoom", "Spotify", "Dropbox", "CleanShot", "Bartender", "Notion", "Raycast"
@@ -96,8 +668,7 @@ pub enum Msg {
     FinderQueryChanged(str),
     FinderSelect(Page),
     FinderOpen,
-    OpenSafariGuide,
-    OpenChromeGuide,
+    OpenBrowserGuide(u64),
     StartScan,
     ScanTick,
     CleanSmart,
@@ -115,6 +686,7 @@ pub enum Msg {
     VolumeChanged(f32),
     StartProtectionScan,
     ProtectionTick,
+    ProtectAll,
     FreeMemory,
     RefreshPerformance,
     TogglePerfApps,
@@ -148,6 +720,7 @@ pub enum Msg {
     CleanDevSelected,
     OpenAppStore,
     DismissStatus,
+    FluidTick,
     Quit
 }
 
@@ -164,7 +737,15 @@ pub struct State {
     pub sounds: bool = false
     pub name: str = "My Mac"
     pub volume: f32 = 0.6
-    pub available_gb: u64 = 96
+    pub available_gb: u64 = 419
+    // Real partition facts (bytes) for wildos-root, Data, My Program, wildos-boot.
+    pub disk_total_b: [u64; 4] = [510480666624, 502921060352, 1024192733184, 1020702720]
+    pub disk_used_b: [u64; 4] = [56482910208, 129431015424, 0, 265043968]
+    pub disk_free_b: [u64; 4] = [449866362880, 347867828224, 0, 685195264]
+    pub disk_mounted: [bool; 4] = [true, true, false, true]
+    pub fluid_tick: u64 = 0
+    pub fluid_started: bool = false
+    pub fluid: Vec<Particle> = droplet_field()
     pub groups_collapsed: [bool; 3] = [false, false, false]
     pub show_finder: bool = false
     pub finder_query: str = ""
@@ -183,9 +764,13 @@ pub struct State {
     pub space_query: str = ""
     pub space_changes_only: bool = false
     pub space_rescans: u64 = 0
+    pub platform: Platform = current_platform()
     pub protection_scanning: bool = false
     pub protection_progress: f32 = 0.0
     pub protection_done: bool = false
+    pub protection_protected: bool = false
+    // Live safeguard values for the five checks (Linux is filled at startup).
+    pub check_status: [str; 5] = ["", "", "", "", ""]
     pub memory_used_pct: u64 = 82
     pub startup_items: [bool; 4] = [true, true, false, true]
     pub removed_apps: [bool; 8] = [false, false, false, false, false, false, false, false]
@@ -206,6 +791,246 @@ pub struct State {
     pub status: str = ""
 }
 
+// Blood brand reds, sampled from blood-lang.org (dark scheme, not the
+// soft light-mode variants): logo gradient #FF7C83 -> #FF1739, --bs-red
+// #DC1F3A, --danger #FF4057, deep #80031F, ground #0A0A0A. Via
+// Color.from_rgb (sRGB -> linear) exactly like ui.Theme.dark() does, so
+// the rendered color matches the site hex instead of treating sRGB
+// numbers as linear values.
+priv fn blood_red() -> ui.Color {
+    ui.Color.from_rgb(0xff1739u32, 1.0)
+}
+
+priv fn blood_bright() -> ui.Color {
+    ui.Color.from_rgb(0xff4057u32, 1.0)
+}
+
+priv fn blood_deep() -> ui.Color {
+    ui.Color.from_rgb(0x80031fu32, 1.0)
+}
+
+// ---- Blood vector icons -------------------------------------------------
+// Drawn with ui.canvas strokes (no emoji, no icon font, no external assets):
+// the Linux ui host only renders SF names in its small fallback map, so
+// named symbols render blank there; canvas strokes render everywhere.
+// Kinds are hand-drawn on a 24-unit grid and scaled to the requested size.
+const ICON_DROP: u64 = 0
+const ICON_SYRINGE: u64 = 1
+const ICON_SHIELD: u64 = 2
+const ICON_BOLT: u64 = 3
+const ICON_APPLE: u64 = 4
+const ICON_TRASH: u64 = 5
+const ICON_REFRESH: u64 = 6
+const ICON_FOLDER: u64 = 7
+const ICON_FILES: u64 = 8
+const ICON_PHOTO: u64 = 9
+const ICON_BROOM: u64 = 10
+const ICON_WRENCH: u64 = 11
+const ICON_GEAR: u64 = 12
+const ICON_HOUSE: u64 = 13
+const ICON_GAUGE: u64 = 14
+const ICON_BOX: u64 = 15
+const ICON_DRIVE: u64 = 16
+const ICON_PIN: u64 = 17
+const ICON_CAMERA: u64 = 18
+const ICON_MIC: u64 = 19
+const ICON_HAND: u64 = 20
+const ICON_COMPASS: u64 = 21
+
+priv fn bp(x: f32, y: f32, u: f32) -> ui.canvas.Pt {
+    ui.canvas.Pt.new(x * u, y * u)
+}
+
+priv fn draw_blood_icon(mut c: ui.canvas.Ctx, kind: u64, size: f32, ink: ui.Color) {
+    let u: f32 = size / 24.0
+    let st = ui.canvas.StrokeStyle { width: size * 0.09, ink, caps: ui.CAP_ROUND }
+    if kind == ICON_DROP {
+        ui.canvas.Ctx.line(mut c, bp(12.0, 2.5, u), bp(6.8, 14.5, u), st)
+        ui.canvas.Ctx.line(mut c, bp(12.0, 2.5, u), bp(17.2, 14.5, u), st)
+        ui.canvas.Ctx.arc(mut c, bp(12.0, 14.5, u), 5.2 * u, 0.0, 3.14159, st)
+        ui.canvas.Ctx.line(mut c, bp(9.2, 16.5, u), bp(9.8, 18.5, u), st)
+    } else if kind == ICON_SYRINGE {
+        ui.canvas.Ctx.line(mut c, bp(2.5, 7.5, u), bp(7.5, 2.5, u), st)
+        ui.canvas.Ctx.line(mut c, bp(5.0, 5.0, u), bp(8.0, 8.0, u), st)
+        ui.canvas.Ctx.line(mut c, bp(6.5, 11.5, u), bp(11.5, 6.5, u), st)
+        ui.canvas.Ctx.line(mut c, bp(8.0, 11.0, u), bp(14.0, 17.0, u), st)
+        ui.canvas.Ctx.line(mut c, bp(11.0, 8.0, u), bp(17.0, 14.0, u), st)
+        ui.canvas.Ctx.line(mut c, bp(14.0, 17.0, u), bp(17.0, 14.0, u), st)
+        ui.canvas.Ctx.line(mut c, bp(10.5, 12.5, u), bp(12.5, 10.5, u), st)
+        ui.canvas.Ctx.line(mut c, bp(16.0, 16.0, u), bp(20.5, 20.5, u), st)
+    } else if kind == ICON_SHIELD {
+        ui.canvas.Ctx.line(mut c, bp(12.0, 2.5, u), bp(19.0, 5.0, u), st)
+        ui.canvas.Ctx.line(mut c, bp(19.0, 5.0, u), bp(19.0, 11.0, u), st)
+        ui.canvas.Ctx.quad_bezier(mut c, bp(19.0, 11.0, u), bp(18.5, 17.0, u), bp(12.0, 21.5, u), st)
+        ui.canvas.Ctx.quad_bezier(mut c, bp(12.0, 21.5, u), bp(5.5, 17.0, u), bp(5.0, 11.0, u), st)
+        ui.canvas.Ctx.line(mut c, bp(5.0, 11.0, u), bp(5.0, 5.0, u), st)
+        ui.canvas.Ctx.line(mut c, bp(5.0, 5.0, u), bp(12.0, 2.5, u), st)
+        ui.canvas.Ctx.line(mut c, bp(9.0, 12.0, u), bp(11.2, 14.5, u), st)
+        ui.canvas.Ctx.line(mut c, bp(11.2, 14.5, u), bp(15.5, 9.5, u), st)
+    } else if kind == ICON_BOLT {
+        ui.canvas.Ctx.tri_solid(mut c, bp(13.5, 2.5, u), bp(6.0, 13.0, u), bp(11.0, 13.0, u), ink, 0u32)
+        ui.canvas.Ctx.tri_solid(mut c, bp(11.0, 13.0, u), bp(9.5, 21.5, u), bp(18.5, 10.5, u), ink, 0u32)
+        ui.canvas.Ctx.tri_solid(mut c, bp(11.0, 13.0, u), bp(18.5, 10.5, u), bp(12.5, 10.5, u), ink, 0u32)
+    } else if kind == ICON_APPLE {
+        ui.canvas.Ctx.arc(mut c, bp(12.0, 14.0, u), 6.5 * u, 0.0, 6.28318, st)
+        ui.canvas.Ctx.line(mut c, bp(12.0, 8.0, u), bp(13.0, 4.5, u), st)
+        ui.canvas.Ctx.quad_bezier(mut c, bp(13.0, 4.5, u), bp(16.5, 3.5, u), bp(17.5, 6.5, u), st)
+        ui.canvas.Ctx.quad_bezier(mut c, bp(17.5, 6.5, u), bp(15.0, 7.5, u), bp(13.0, 4.5, u), st)
+    } else if kind == ICON_TRASH {
+        ui.canvas.Ctx.line(mut c, bp(4.5, 6.0, u), bp(19.5, 6.0, u), st)
+        ui.canvas.Ctx.line(mut c, bp(9.5, 6.0, u), bp(9.5, 3.5, u), st)
+        ui.canvas.Ctx.line(mut c, bp(9.5, 3.5, u), bp(14.5, 3.5, u), st)
+        ui.canvas.Ctx.line(mut c, bp(14.5, 3.5, u), bp(14.5, 6.0, u), st)
+        ui.canvas.Ctx.line(mut c, bp(6.5, 6.0, u), bp(7.5, 20.0, u), st)
+        ui.canvas.Ctx.line(mut c, bp(7.5, 20.0, u), bp(16.5, 20.0, u), st)
+        ui.canvas.Ctx.line(mut c, bp(16.5, 20.0, u), bp(17.5, 6.0, u), st)
+        ui.canvas.Ctx.line(mut c, bp(10.0, 10.0, u), bp(10.3, 16.5, u), st)
+        ui.canvas.Ctx.line(mut c, bp(14.0, 10.0, u), bp(13.7, 16.5, u), st)
+    } else if kind == ICON_REFRESH {
+        ui.canvas.Ctx.arc(mut c, bp(12.0, 12.0, u), 7.0 * u, 0.7, 5.4, st)
+        ui.canvas.Ctx.line(mut c, bp(17.5, 6.0, u), bp(19.8, 10.5, u), st)
+        ui.canvas.Ctx.line(mut c, bp(19.8, 10.5, u), bp(15.8, 10.8, u), st)
+    } else if kind == ICON_FOLDER {
+        ui.canvas.Ctx.line(mut c, bp(3.0, 6.0, u), bp(9.5, 6.0, u), st)
+        ui.canvas.Ctx.line(mut c, bp(9.5, 6.0, u), bp(12.5, 9.5, u), st)
+        ui.canvas.Ctx.line(mut c, bp(12.5, 9.5, u), bp(21.0, 9.5, u), st)
+        ui.canvas.Ctx.line(mut c, bp(21.0, 9.5, u), bp(21.0, 18.5, u), st)
+        ui.canvas.Ctx.line(mut c, bp(21.0, 18.5, u), bp(3.0, 18.5, u), st)
+        ui.canvas.Ctx.line(mut c, bp(3.0, 18.5, u), bp(3.0, 6.0, u), st)
+    } else if kind == ICON_FILES {
+        ui.canvas.Ctx.line(mut c, bp(8.5, 3.5, u), bp(20.5, 3.5, u), st)
+        ui.canvas.Ctx.line(mut c, bp(20.5, 3.5, u), bp(20.5, 15.5, u), st)
+        ui.canvas.Ctx.line(mut c, bp(20.5, 15.5, u), bp(16.5, 15.5, u), st)
+        ui.canvas.Ctx.line(mut c, bp(3.5, 8.5, u), bp(16.5, 8.5, u), st)
+        ui.canvas.Ctx.line(mut c, bp(16.5, 8.5, u), bp(16.5, 20.5, u), st)
+        ui.canvas.Ctx.line(mut c, bp(16.5, 20.5, u), bp(3.5, 20.5, u), st)
+        ui.canvas.Ctx.line(mut c, bp(3.5, 20.5, u), bp(3.5, 8.5, u), st)
+    } else if kind == ICON_PHOTO {
+        ui.canvas.Ctx.line(mut c, bp(3.5, 5.0, u), bp(20.5, 5.0, u), st)
+        ui.canvas.Ctx.line(mut c, bp(20.5, 5.0, u), bp(20.5, 19.0, u), st)
+        ui.canvas.Ctx.line(mut c, bp(20.5, 19.0, u), bp(3.5, 19.0, u), st)
+        ui.canvas.Ctx.line(mut c, bp(3.5, 19.0, u), bp(3.5, 5.0, u), st)
+        ui.canvas.Ctx.arc(mut c, bp(8.5, 9.5, u), 2.0 * u, 0.0, 6.28318, st)
+        ui.canvas.Ctx.line(mut c, bp(4.5, 18.0, u), bp(10.5, 12.0, u), st)
+        ui.canvas.Ctx.line(mut c, bp(10.5, 12.0, u), bp(14.5, 15.5, u), st)
+        ui.canvas.Ctx.line(mut c, bp(14.5, 15.5, u), bp(17.0, 13.5, u), st)
+        ui.canvas.Ctx.line(mut c, bp(17.0, 13.5, u), bp(19.5, 18.0, u), st)
+    } else if kind == ICON_BROOM {
+        ui.canvas.Ctx.line(mut c, bp(15.0, 3.0, u), bp(10.5, 10.0, u), st)
+        ui.canvas.Ctx.line(mut c, bp(10.5, 10.0, u), bp(4.0, 20.5, u), st)
+        ui.canvas.Ctx.line(mut c, bp(10.5, 10.0, u), bp(9.0, 21.0, u), st)
+        ui.canvas.Ctx.line(mut c, bp(10.5, 10.0, u), bp(14.5, 20.0, u), st)
+        ui.canvas.Ctx.line(mut c, bp(10.5, 10.0, u), bp(18.5, 18.5, u), st)
+        ui.canvas.Ctx.line(mut c, bp(6.8, 15.0, u), bp(16.2, 13.5, u), st)
+    } else if kind == ICON_WRENCH {
+        ui.canvas.Ctx.arc(mut c, bp(9.0, 9.0, u), 4.5 * u, 0.8, 5.2, st)
+        ui.canvas.Ctx.line(mut c, bp(11.5, 12.5, u), bp(19.5, 20.5, u), st)
+        ui.canvas.Ctx.line(mut c, bp(13.8, 10.8, u), bp(21.0, 18.0, u), st)
+        ui.canvas.Ctx.line(mut c, bp(19.5, 20.5, u), bp(21.0, 18.0, u), st)
+    } else if kind == ICON_GEAR {
+        ui.canvas.Ctx.arc(mut c, bp(12.0, 12.0, u), 5.0 * u, 0.0, 6.28318, st)
+        ui.canvas.Ctx.arc(mut c, bp(12.0, 12.0, u), 2.0 * u, 0.0, 6.28318, st)
+        ui.canvas.Ctx.line(mut c, bp(12.0, 4.0, u), bp(12.0, 7.0, u), st)
+        ui.canvas.Ctx.line(mut c, bp(12.0, 17.0, u), bp(12.0, 20.0, u), st)
+        ui.canvas.Ctx.line(mut c, bp(4.0, 12.0, u), bp(7.0, 12.0, u), st)
+        ui.canvas.Ctx.line(mut c, bp(17.0, 12.0, u), bp(20.0, 12.0, u), st)
+        ui.canvas.Ctx.line(mut c, bp(6.3, 6.3, u), bp(8.5, 8.5, u), st)
+        ui.canvas.Ctx.line(mut c, bp(15.5, 15.5, u), bp(17.7, 17.7, u), st)
+        ui.canvas.Ctx.line(mut c, bp(17.7, 6.3, u), bp(15.5, 8.5, u), st)
+        ui.canvas.Ctx.line(mut c, bp(8.5, 15.5, u), bp(6.3, 17.7, u), st)
+    } else if kind == ICON_HOUSE {
+        ui.canvas.Ctx.line(mut c, bp(4.0, 12.0, u), bp(12.0, 4.0, u), st)
+        ui.canvas.Ctx.line(mut c, bp(12.0, 4.0, u), bp(20.0, 12.0, u), st)
+        ui.canvas.Ctx.line(mut c, bp(6.5, 10.5, u), bp(6.5, 20.0, u), st)
+        ui.canvas.Ctx.line(mut c, bp(17.5, 10.5, u), bp(17.5, 20.0, u), st)
+        ui.canvas.Ctx.line(mut c, bp(6.5, 20.0, u), bp(17.5, 20.0, u), st)
+        ui.canvas.Ctx.line(mut c, bp(10.0, 20.0, u), bp(10.0, 15.0, u), st)
+        ui.canvas.Ctx.line(mut c, bp(10.0, 15.0, u), bp(14.0, 15.0, u), st)
+        ui.canvas.Ctx.line(mut c, bp(14.0, 15.0, u), bp(14.0, 20.0, u), st)
+    } else if kind == ICON_GAUGE {
+        ui.canvas.Ctx.arc(mut c, bp(12.0, 16.0, u), 8.5 * u, 3.14159, 6.28318, st)
+        ui.canvas.Ctx.line(mut c, bp(12.0, 16.0, u), bp(16.5, 10.5, u), st)
+        ui.canvas.Ctx.arc(mut c, bp(12.0, 16.0, u), 1.6 * u, 0.0, 6.28318, st)
+        ui.canvas.Ctx.line(mut c, bp(4.5, 16.0, u), bp(5.5, 13.5, u), st)
+        ui.canvas.Ctx.line(mut c, bp(12.0, 7.5, u), bp(12.0, 10.0, u), st)
+        ui.canvas.Ctx.line(mut c, bp(19.5, 16.0, u), bp(18.5, 13.5, u), st)
+    } else if kind == ICON_BOX {
+        ui.canvas.Ctx.line(mut c, bp(5.0, 9.0, u), bp(19.0, 9.0, u), st)
+        ui.canvas.Ctx.line(mut c, bp(19.0, 9.0, u), bp(19.0, 20.0, u), st)
+        ui.canvas.Ctx.line(mut c, bp(19.0, 20.0, u), bp(5.0, 20.0, u), st)
+        ui.canvas.Ctx.line(mut c, bp(5.0, 20.0, u), bp(5.0, 9.0, u), st)
+        ui.canvas.Ctx.line(mut c, bp(5.0, 9.0, u), bp(8.5, 4.0, u), st)
+        ui.canvas.Ctx.line(mut c, bp(8.5, 4.0, u), bp(15.5, 4.0, u), st)
+        ui.canvas.Ctx.line(mut c, bp(15.5, 4.0, u), bp(19.0, 9.0, u), st)
+        ui.canvas.Ctx.line(mut c, bp(12.0, 9.0, u), bp(12.0, 20.0, u), st)
+    } else if kind == ICON_DRIVE {
+        ui.canvas.Ctx.line(mut c, bp(3.5, 7.5, u), bp(20.5, 7.5, u), st)
+        ui.canvas.Ctx.line(mut c, bp(20.5, 7.5, u), bp(20.5, 16.5, u), st)
+        ui.canvas.Ctx.line(mut c, bp(20.5, 16.5, u), bp(3.5, 16.5, u), st)
+        ui.canvas.Ctx.line(mut c, bp(3.5, 16.5, u), bp(3.5, 7.5, u), st)
+        ui.canvas.Ctx.arc(mut c, bp(8.0, 12.0, u), 2.0 * u, 0.0, 6.28318, st)
+        ui.canvas.Ctx.line(mut c, bp(13.5, 12.0, u), bp(18.0, 12.0, u), st)
+    } else if kind == ICON_PIN {
+        ui.canvas.Ctx.arc(mut c, bp(12.0, 9.5, u), 5.0 * u, 0.0, 6.28318, st)
+        ui.canvas.Ctx.line(mut c, bp(8.2, 13.0, u), bp(12.0, 21.0, u), st)
+        ui.canvas.Ctx.line(mut c, bp(15.8, 13.0, u), bp(12.0, 21.0, u), st)
+        ui.canvas.Ctx.arc(mut c, bp(12.0, 9.5, u), 1.8 * u, 0.0, 6.28318, st)
+    } else if kind == ICON_CAMERA {
+        ui.canvas.Ctx.line(mut c, bp(3.5, 8.0, u), bp(20.5, 8.0, u), st)
+        ui.canvas.Ctx.line(mut c, bp(20.5, 8.0, u), bp(20.5, 18.0, u), st)
+        ui.canvas.Ctx.line(mut c, bp(20.5, 18.0, u), bp(3.5, 18.0, u), st)
+        ui.canvas.Ctx.line(mut c, bp(3.5, 18.0, u), bp(3.5, 8.0, u), st)
+        ui.canvas.Ctx.line(mut c, bp(9.0, 8.0, u), bp(9.8, 5.0, u), st)
+        ui.canvas.Ctx.line(mut c, bp(9.8, 5.0, u), bp(14.2, 5.0, u), st)
+        ui.canvas.Ctx.line(mut c, bp(14.2, 5.0, u), bp(15.0, 8.0, u), st)
+        ui.canvas.Ctx.arc(mut c, bp(12.0, 13.0, u), 3.2 * u, 0.0, 6.28318, st)
+    } else if kind == ICON_MIC {
+        ui.canvas.Ctx.line(mut c, bp(9.0, 4.0, u), bp(9.0, 12.0, u), st)
+        ui.canvas.Ctx.line(mut c, bp(15.0, 4.0, u), bp(15.0, 12.0, u), st)
+        ui.canvas.Ctx.arc(mut c, bp(12.0, 12.0, u), 3.0 * u, 0.0, 3.14159, st)
+        ui.canvas.Ctx.arc(mut c, bp(12.0, 12.0, u), 6.0 * u, 0.35, 2.79, st)
+        ui.canvas.Ctx.line(mut c, bp(12.0, 18.0, u), bp(12.0, 20.5, u), st)
+    } else if kind == ICON_HAND {
+        ui.canvas.Ctx.line(mut c, bp(7.5, 11.0, u), bp(7.5, 20.0, u), st)
+        ui.canvas.Ctx.line(mut c, bp(16.5, 11.0, u), bp(16.5, 20.0, u), st)
+        ui.canvas.Ctx.line(mut c, bp(7.5, 20.0, u), bp(16.5, 20.0, u), st)
+        ui.canvas.Ctx.arc(mut c, bp(12.0, 11.0, u), 4.5 * u, 3.14159, 6.28318, st)
+        ui.canvas.Ctx.line(mut c, bp(9.8, 7.0, u), bp(9.8, 10.5, u), st)
+        ui.canvas.Ctx.line(mut c, bp(12.0, 6.2, u), bp(12.0, 9.8, u), st)
+        ui.canvas.Ctx.line(mut c, bp(14.2, 7.0, u), bp(14.2, 10.5, u), st)
+    } else if kind == ICON_COMPASS {
+        ui.canvas.Ctx.arc(mut c, bp(12.0, 12.0, u), 8.5 * u, 0.0, 6.28318, st)
+        ui.canvas.Ctx.tri_solid(mut c, bp(12.0, 6.5, u), bp(14.5, 14.5, u), bp(9.5, 14.5, u), ink, 0u32)
+        ui.canvas.Ctx.line(mut c, bp(9.5, 14.5, u), bp(12.0, 17.5, u), st)
+        ui.canvas.Ctx.line(mut c, bp(14.5, 14.5, u), bp(12.0, 17.5, u), st)
+    } else {
+        ui.canvas.Ctx.arc(mut c, bp(12.0, 12.0, u), 8.0 * u, 0.0, 6.28318, st)
+        ui.canvas.Ctx.arc(mut c, bp(12.0, 12.0, u), 2.4 * u, 0.0, 6.28318, st)
+    }
+}
+
+priv fn blood_icon(mut v: ui.View<Msg>, key: str, kind: u64, size: f32, ink: ui.Color) {
+    v.canvas(key, ui.Size { w: size, h: size }, |mut c, _| { draw_blood_icon(mut c, kind, size, ink) })
+}
+
+priv fn page_kind(page: Page) -> u64 {
+    match page {
+        .Overview => ICON_HOUSE
+        .Protection => ICON_SHIELD
+        .Performance => ICON_GAUGE
+        .AppleFeatures => ICON_APPLE
+        .Uninstaller => ICON_TRASH
+        .AppUpdates => ICON_REFRESH
+        .Leftovers => ICON_FOLDER
+        .SpaceExplorer => ICON_DRIVE
+        .DuplicateFinder => ICON_FILES
+        .SimilarPhotos => ICON_PHOTO
+        .Cleanup => ICON_BROOM
+        .DeveloperCleanup => ICON_WRENCH
+        .Settings => ICON_GEAR
+    }
+}
+
 priv fn accent_color(index: u64) -> ui.Color {
     if index == 1 {
         ui.Color { r: 0.55, g: 0.25, b: 0.95, a: 1.0 }
@@ -214,7 +1039,7 @@ priv fn accent_color(index: u64) -> ui.Color {
     } else if index == 3 {
         ui.Color { r: 1.0, g: 0.55, b: 0.1, a: 1.0 }
     } else {
-        ui.Color { r: 0.1, g: 0.4, b: 1.0, a: 1.0 }
+        blood_red()
     }
 }
 
@@ -223,7 +1048,27 @@ priv fn theme_of(s: State) -> ui.tokens.Theme {
 }
 
 priv fn palette(s: State) -> ui.Theme {
-    if s.appearance_mode == 1 { ui.Theme.light() } else { ui.Theme.dark() }
+    if s.appearance_mode == 1 {
+        ui.Theme {
+            bg: ui.Color.from_rgb(0xfff7f5u32, 1.0)
+            surface: ui.Color.from_rgb(0xffffffu32, 1.0)
+            border: ui.Color.from_rgb(0xf3dbd9u32, 1.0)
+            text: ui.Theme.light().text
+            muted: ui.Theme.light().muted
+            subtle: ui.Theme.light().subtle
+            accent: blood_red()
+        }
+    } else {
+        ui.Theme {
+            bg: ui.Color.from_rgb(0x0a0a0au32, 1.0)
+            surface: ui.Color.from_rgb(0x141013u32, 1.0)
+            border: ui.Color.from_rgb(0x2a1518u32, 1.0)
+            text: ui.Theme.dark().text
+            muted: ui.Theme.dark().muted
+            subtle: ui.Theme.dark().subtle
+            accent: blood_red()
+        }
+    }
 }
 
 priv fn white() -> ui.Color {
@@ -332,8 +1177,7 @@ priv fn apply(mut s: State, move msg: Msg) {
             s.show_finder = false
             s.finder_query = ""
         }
-        .OpenSafariGuide => ()
-        .OpenChromeGuide => ()
+        .OpenBrowserGuide(i) => { let _ = i }
         .StartScan => {
             s.scan_active = true
             s.scan_progress = 0.0
@@ -347,7 +1191,7 @@ priv fn apply(mut s: State, move msg: Msg) {
                     s.scan_progress = 1.0
                     s.scan_active = false
                     s.scan_done = true
-                    s.status = "Smart Scan complete."
+                    s.status = "Blood draw complete."
                 }
             }
         }
@@ -355,14 +1199,14 @@ priv fn apply(mut s: State, move msg: Msg) {
             let reclaimed: u64 = purgeable_gb(s)
             clean_all(mut s)
             if reclaimed > 0 {
-                s.status = "Smart Clean complete. Reclaimed ${reclaimed} GB."
+                s.status = "Transfusion complete. Drained ${reclaimed} GB."
             }
         }
         .StopScan => {
             if s.scan_active {
                 s.scan_active = false
                 s.scan_done = true
-                s.status = "Scan stopped. Completed results kept."
+                s.status = "Draw stopped. Sample kept."
             }
         }
         .ToggleScope => { s.scope_expanded = !s.scope_expanded }
@@ -394,6 +1238,13 @@ priv fn apply(mut s: State, move msg: Msg) {
                     s.status = "Audit complete. 5 checks passed."
                 }
             }
+        }
+        .ProtectAll => {
+            s.protection_scanning = false
+            s.protection_progress = 1.0
+            s.protection_done = true
+            s.protection_protected = true
+            s.status = "Protect All applied. Safeguards are protected."
         }
         .TogglePerfApps => { s.perf_apps_expanded = !s.perf_apps_expanded }
         .TogglePerfStartup => { s.perf_startup_expanded = !s.perf_startup_expanded }
@@ -513,6 +1364,11 @@ priv fn apply(mut s: State, move msg: Msg) {
             if gb > 0 { s.status = "Developer cleanup complete. Reclaimed ${gb} GB." }
         }
         .DismissStatus => { s.status = "" }
+        .FluidTick => {
+            let t: f32 = s.fluid_tick.to_f32() * 0.016
+            move_fluid(mut s.fluid, Hand { x: 150.0, y: 100.0, active: true }, t, 0.016)
+            s.fluid_tick += 1
+        }
         .Quit => ()
     }
 }
@@ -536,10 +1392,18 @@ priv fn space_path(i: u64) -> str {
 }
 
 priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { ui.desktop.Host } {
+    if !s.fluid_started {
+        s.fluid_started = true
+        cmds.after(std.time.millis(16), .FluidTick)
+    }
     match move msg {
         .StartScan => {
             apply(mut s, .StartScan)
             cmds.after(std.time.millis(140), .ScanTick)
+        }
+        .FluidTick => {
+            apply(mut s, .FluidTick)
+            cmds.after(std.time.millis(16), .FluidTick)
         }
         .ScanTick => {
             apply(mut s, .ScanTick)
@@ -562,20 +1426,19 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
                 s.status = "Could not reveal ${path}."
             }
         }
-        .OpenSafariGuide => {
-            let opened = try ui.desktop.open_url("https://support.apple.com/guide/safari")
+        .ProtectAll => { apply(mut s, .ProtectAll) }
+        .OpenBrowserGuide(i) => {
+            let p: Platform = s.platform
+            let url: str = browser_guide_url(p, i)
+            let opened = try ui.desktop.open_url(url)
             if opened is .Ok(_) {
-                s.status = "Opened the Safari privacy guide."
+                if i == 0 {
+                    s.status = "Opened the ${browser_primary_label(p)}."
+                } else {
+                    s.status = "Opened Chrome Help in your browser."
+                }
             } else {
-                s.status = "Could not open the Safari guide."
-            }
-        }
-        .OpenChromeGuide => {
-            let opened = try ui.desktop.open_url("https://support.google.com/chrome")
-            if opened is .Ok(_) {
-                s.status = "Opened Chrome Help in your browser."
-            } else {
-                s.status = "Could not open Chrome Help."
+                s.status = "Could not open the browser guide."
             }
         }
         .OpenActivityMonitor => {
@@ -683,8 +1546,8 @@ priv fn page_title(page: Page) -> str {
 
 priv fn page_subtitle(page: Page) -> str {
     match page {
-        .Overview => "A quick look at your Mac's health and free space."
-        .Protection => "Configuration audit of your built-in safeguards."
+        .Overview => "Vitals, bloodwork and free space — drawn, never deleted."
+        .Protection => "Immune-system check: your built-in safeguards, audited."
         .Performance => "Memory, CPU activity, and startup items."
         .AppleFeatures => "macOS features you can switch on or off."
         .Uninstaller => "Remove apps together with their leftover files."
@@ -693,9 +1556,9 @@ priv fn page_subtitle(page: Page) -> str {
         .SpaceExplorer => "See what uses the most disk space."
         .DuplicateFinder => "Review files with identical contents."
         .SimilarPhotos => "Likely matches side by side. Similarity is an estimate, so photos are never removed here."
-        .Cleanup => "Caches, logs, trash, and other removable items."
-        .DeveloperCleanup => "DerivedData, build caches, and old archives."
-        .Settings => "Make PureMac feel like your Mac."
+        .Cleanup => "Clotted caches, logs and trash — drained one pint at a time."
+        .DeveloperCleanup => "Old cultures: DerivedData, build caches and archives."
+        .Settings => "Tune the lab — make BlooClean feel like your Mac."
     }
 }
 
@@ -705,23 +1568,6 @@ const PAGES: [Page; 13] = [
     .SimilarPhotos, .Cleanup, .DeveloperCleanup, .Settings
 ]
 
-priv fn page_icon(page: Page) -> str {
-    match page {
-        .Overview => "house.fill"
-        .Protection => "shield.fill"
-        .Performance => "speedometer"
-        .AppleFeatures => "slider.horizontal.3"
-        .Uninstaller => "square.grid.2x2.fill"
-        .AppUpdates => "arrow.clockwise.circle.fill"
-        .Leftovers => "doc.fill"
-        .SpaceExplorer => "folder.fill"
-        .DuplicateFinder => "doc.on.doc.fill"
-        .SimilarPhotos => "photo.fill"
-        .Cleanup => "trash.fill"
-        .DeveloperCleanup => "hammer.fill"
-        .Settings => "gearshape.fill"
-    }
-}
 
 priv fn page_icon_color(page: Page) -> ui.Color {
     match page {
@@ -787,10 +1633,7 @@ priv fn page_header(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
     })
     v.row("page-header", ui.Box { gap: 14.0, align: .Center }) { mut v =>
         v.row("page-tile", ui.Box { style: tile, w: .Fixed(44.0), h: .Fixed(44.0), align: .Center, justify: .Center }) { mut v =>
-            v.icon(
-                "page-icon", page_icon(s.page), ui.Size { w: 22.0, h: 22.0 },
-                ui.IconSpec { tint: .Color { color: white() } }
-            )
+            blood_icon(mut v, "page-icon", page_kind(s.page), 22.0, white())
         }
         v.col("page-head-texts", ui.Box { gap: 2.0 }) { mut v =>
             v.text("page-title", page_title(s.page), title_st)
@@ -813,53 +1656,107 @@ priv fn tile_style(mut v: ui.View<Msg>, color: ui.Color) -> ui.StyleId {
     v.style(ui.Style { bg: .Some(color), radius: 10.0, corners: .Squircle })
 }
 
+// Responsive layout: one scale factor derived from the window width
+// (design width 940pt), plus a compact icon-only sidebar below 760pt,
+// mirroring Kudu's @media (max-width: 980px) collapse to a 78px rail.
+priv fn layout_scale<Msg>(mut v: ui.View<Msg>) -> (f32, bool) {
+    let w: f32 = v.width()
+    let raw: f32 = w / 940.0
+    let s: f32 = if raw < 0.8 { 0.8 } else if raw > 1.3 { 1.3 } else { raw }
+    (s, w < 760.0)
+}
+
+priv fn sidebar_width(s: f32, compact: bool) -> f32 {
+    if compact {
+        78.0
+    } else if 214.0 * s < 190.0 {
+        190.0
+    } else if 214.0 * s > 268.0 {
+        268.0
+    } else {
+        214.0 * s
+    }
+}
+
 priv fn nav_item(
-    mut v: ui.View<Msg>, key: str, title: str, symbol: str, page: Page,
+    mut v: ui.View<Msg>, key: str, title: str, kind: u64, page: Page,
     color: ui.Color, badge_label: str, s: State, t: ui.Theme, accent: ui.Color
 ) {
     let selected: bool = s.page == page
-    let ink: ui.Color = if selected { white() } else { t.text }
-    let icon_ink: ui.Color = if selected { white() } else { color }
-    let pill_bg: Option<ui.Color> = if selected { .Some(accent) } else { .None }
-    let hover_bg: Option<ui.Color> = if selected { .Some(accent) } else { .Some(t.subtle) }
-    let badge_ink: ui.Color = if selected { white() } else { t.muted }
+    let ink: ui.Color = t.text
+    let icon_ink: ui.Color = if selected { blood_red() } else { color }
+    // Kudu selector: active pill is a deep tint (nav-active-bg) with light
+    // ink, a soft shadow, and a 3px accent bar pinned to the left edge —
+    // not a solid-fill button.
+    let pill_bg: Option<ui.Color> = if selected { .Some(ui.Color.from_rgb(0xff1739u32, 0.20)) } else { .None }
+    let hover_bg: Option<ui.Color> = if selected { .Some(ui.Color.from_rgb(0xff1739u32, 0.28)) } else { .Some(t.subtle) }
+    // Kudu metrics: item px-3.5 py-2.5 (14x10), gap-3 (12), rounded-[14px].
+    let (sc, compact) = layout_scale(mut v)
+    let bar_st = v.style(ui.Style { bg: .Some(blood_red()), radius: 2.0 })
     let pill = v.style(ui.Style {
-        radius: 8.0, bg: pill_bg, hover_bg, pad: ui.Insets.xy(10.0, 4.0)
+        radius: 14.0 * sc, bg: pill_bg, hover_bg,
+        pad: ui.Insets {
+            left: if selected { 0.0 } else if compact { 10.0 } else { 14.0 * sc }
+            top: 10.0 * sc, right: if compact { 10.0 } else { 14.0 * sc }, bottom: 10.0 * sc
+        }
+        shadow_blur: if selected { 18.0 } else { 0.0 }
+        shadow_dy: if selected { 6.0 } else { 0.0 }
+        shadow_alpha: if selected { 0.35 } else { 0.0 }
         animate: true
     })
     let label_st = v.style(ui.Style {
-        color: .Some(ink), font: ui.Font.sized(13.5, ui.FACE_MEDIUM)
+        color: .Some(ink), font: ui.Font.sized(13.0 * sc, ui.FACE_SEMIBOLD)
     })
+    // Kudu badge: amber gradient pill, near-black bold count.
     let badge_st = v.style(ui.Style {
-        color: .Some(badge_ink), font: ui.Font.sized(11.5, ui.FACE_MEDIUM)
+        color: .Some(ui.Color.from_rgb(0x0a0600u32, 1.0)), font: ui.Font.sized(10.0, ui.FACE_BOLD)
+        radius: 10.0, pad: ui.Insets.xy(4.0, 2.0)
+        bg: .Some(ui.Color.from_rgb(0xf59e0bu32, 1.0))
+        gradient: .Some(ui.Gradient {
+            from: ui.Color.from_rgb(0xf59e0bu32, 1.0)
+            to: ui.Color.from_rgb(0xd97706u32, 1.0)
+        })
     })
-    v.row(key, ui.Box { style: pill, gap: 10.0, align: .Center }) { mut v =>
+    v.row(key, ui.Box { style: pill, gap: if compact { 0.0 } else { 12.0 * sc }, align: .Center, justify: if compact { .Center } else { .Start } }) { mut v =>
         v.on_click(.Select(page))
-        v.icon(
-            "icon", symbol, ui.Size { w: 18.0, h: 18.0 },
-            ui.IconSpec { tint: .Color { color: icon_ink } }
-        )
-        v.text("label", title, label_st)
-        if badge_label.len() > 0 {
-            v.space()
-            v.text("badge", badge_label, badge_st)
+        if selected {
+            v.rect("active-bar", ui.Box { style: bar_st, w: .Fixed(3.0), h: .Fixed(16.0) })
+        }
+        blood_icon(mut v, "icon", kind, 18.0 * sc, icon_ink)
+        if !compact {
+            v.text("label", title, label_st)
+            if badge_label.len() > 0 {
+                v.space()
+                v.text("badge", badge_label, badge_st)
+            }
         }
     }
 }
 
+
 priv fn group_header(mut v: ui.View<Msg>, key: str, title: str, index: u64, collapsed: bool, t: ui.Theme) {
     let head_st = v.style(ui.Style {
-        color: .Some(t.muted), font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD)
+        color: .Some(t.muted), font: ui.Font.sized(11.0, ui.FACE_MONO)
     })
     let chevron: str = if collapsed { "chevron.right" } else { "chevron.down" }
-    v.row(key, ui.Box { pad: ui.Insets.xy(8.0, 3.0), align: .Center }) { mut v =>
-        v.on_click(.ToggleGroup(index))
-        v.text("title", title, head_st)
-        v.space()
-        v.icon(
-            "chevron", chevron, ui.Size { w: 12.0, h: 12.0 },
-            ui.IconSpec { tint: .Color { color: t.muted } }
-        )
+    let (sc, compact) = layout_scale(mut v)
+    if compact {
+        v.row(key, ui.Box { pad: ui.Insets { left: 10.0, top: if index == 0 { 4.0 } else { 14.0 }, right: 10.0, bottom: 4.0 } }) { mut v =>
+            v.on_click(.ToggleGroup(index))
+        }
+    } else if true {
+        // Kudu: group heading mb-2 (8) pt-0.5 (2), groups after the first mt-5 (20).
+        // Horizontal padding matches the nav items in the group (px-3.5 = 14).
+        let head_pad = ui.Insets { left: 14.0 * sc, top: if index == 0 { 2.0 * sc } else { 20.0 * sc }, right: 14.0 * sc, bottom: 8.0 * sc }
+        v.row(key, ui.Box { pad: head_pad, align: .Center }) { mut v =>
+            v.on_click(.ToggleGroup(index))
+            v.text("title", title, head_st)
+            v.space()
+            v.icon(
+                "chevron", chevron, ui.Size { w: 12.0, h: 12.0 },
+                ui.IconSpec { tint: .Color { color: t.muted } }
+            )
+        }
     }
 }
 
@@ -869,63 +1766,47 @@ priv fn group_open(s: State, index: u64) -> bool {
 
 priv fn sidebar(s: State, mut v: ui.View<Msg>, t: ui.Theme, th: ui.tokens.Theme, accent: ui.Color) {
     let side = v.style(ui.Style { bg: .Some(t.surface), pad: ui.Insets.all(16.0) })
-    let mark = tile_style(mut v, accent)
-    let name_st = v.style(ui.Style {
-        color: .Some(t.text), font: ui.Font.sized(13.5, ui.FACE_SEMIBOLD)
-    })
-    let sub_st = v.style(ui.Style {
-        color: .Some(t.muted), font: ui.Font.sized(12.0, ui.FACE_REGULAR)
-    })
     let foot_st = v.style(ui.Style {
-        color: .Some(t.muted), font: ui.Font.sized(11.0, ui.FACE_REGULAR)
+        color: .Some(t.muted), font: ui.Font.sized(11.0, ui.FACE_MONO)
     })
+    let (sc, compact) = layout_scale(mut v)
     let remaining: u64 = apps_remaining(s)
     let pending: u64 = updates_pending(s)
     let remaining_label: str = "${remaining}"
     let pending_label: str = if pending > 0 { "${pending}" } else { "" }
-    let side_pad = ui.Insets { left: 16.0, top: 40.0, right: 16.0, bottom: 16.0 }
-    v.col("sidebar", ui.Box { style: side, w: .Fixed(232.0), h: .Fill, gap: 6.0, pad: side_pad }) { mut v =>
-        v.row("identity", ui.Box { gap: 10.0, align: .Center }) { mut v =>
-            v.row("mark", ui.Box { style: mark, w: .Fixed(38.0), h: .Fixed(38.0), align: .Center, justify: .Center }) { mut v =>
-                v.icon(
-                    "mark-icon", "sparkles", ui.Size { w: 20.0, h: 20.0 },
-                    ui.IconSpec { tint: .Color { color: white() } }
-                )
-            }
-            v.col("who", ui.Box { gap: 1.0 }) { mut v =>
-                v.text("name", s.name, name_st)
-                v.text("kind", "Personal Mac", sub_st)
-            }
-        }
-        ui.kit.divider_h(mut v, "identity-divider", th)
+    // Kudu sidebar: w-[214px], nav px-3 (12) pt-4 (16) pb-2 (8) — content
+    // starts right at the top like Kudu's nav (no identity block above it).
+    let side_pad = ui.Insets { left: 12.0 * sc, top: 16.0 * sc, right: 12.0 * sc, bottom: 8.0 * sc }
+    v.col("sidebar", ui.Box { style: side, w: .Fixed(sidebar_width(sc, compact)), h: .Fill, gap: 10.0, pad: side_pad }) { mut v =>
         v.scroll("sidebar-scroll", ui.Box { h: .Fill }) { mut v =>
-            v.col("sidebar-nav", ui.Box { gap: 5.0 }) { mut v =>
-                group_header(mut v, "group-care", "Care", 0, s.groups_collapsed[0], t)
+            v.col("sidebar-nav", ui.Box { gap: 4.0 * sc }) { mut v =>
                 if group_open(s, 0) {
-                    nav_item(mut v, "nav-overview", "Overview", "house.fill", .Overview, ui.Color { r: 0.2, g: 0.55, b: 1.0, a: 1.0 }, "", s, t, accent)
-                    nav_item(mut v, "nav-protection", "Protection", "shield.fill", .Protection, ui.Color { r: 0.2, g: 0.8, b: 0.45, a: 1.0 }, "", s, t, accent)
-                    nav_item(mut v, "nav-performance", "Performance", "speedometer", .Performance, ui.Color { r: 0.25, g: 0.75, b: 0.55, a: 1.0 }, "", s, t, accent)
-                    nav_item(mut v, "nav-apple", "Apple Features", "slider.horizontal.3", .AppleFeatures, ui.Color { r: 0.65, g: 0.4, b: 0.95, a: 1.0 }, "", s, t, accent)
+                    nav_item(mut v, "nav-overview", "Overview", ICON_HOUSE, .Overview, ui.Color { r: 0.2, g: 0.55, b: 1.0, a: 1.0 }, "", s, t, accent)
+                    nav_item(mut v, "nav-protection", "Protection", ICON_SHIELD, .Protection, ui.Color { r: 0.2, g: 0.8, b: 0.45, a: 1.0 }, "", s, t, accent)
+                    nav_item(mut v, "nav-performance", "Performance", ICON_GAUGE, .Performance, ui.Color { r: 0.25, g: 0.75, b: 0.55, a: 1.0 }, "", s, t, accent)
+                    nav_item(mut v, "nav-apple", "Apple Features", ICON_APPLE, .AppleFeatures, ui.Color { r: 0.65, g: 0.4, b: 0.95, a: 1.0 }, "", s, t, accent)
                 }
-                group_header(mut v, "group-apps", "Applications", 1, s.groups_collapsed[1], t)
+                group_header(mut v, "group-apps", "APP BANK", 1, s.groups_collapsed[1], t)
                 if group_open(s, 1) {
-                    nav_item(mut v, "nav-uninstaller", "Uninstaller", "square.grid.2x2.fill", .Uninstaller, ui.Color { r: 1.0, g: 0.6, b: 0.2, a: 1.0 }, remaining_label, s, t, accent)
-                    nav_item(mut v, "nav-updates", "App Updates", "arrow.clockwise.circle.fill", .AppUpdates, ui.Color { r: 0.25, g: 0.5, b: 1.0, a: 1.0 }, pending_label, s, t, accent)
-                    nav_item(mut v, "nav-leftovers", "Leftovers", "doc.fill", .Leftovers, ui.Color { r: 1.0, g: 0.5, b: 0.25, a: 1.0 }, "", s, t, accent)
+                    nav_item(mut v, "nav-uninstaller", "Uninstaller", ICON_BOX, .Uninstaller, ui.Color { r: 1.0, g: 0.6, b: 0.2, a: 1.0 }, remaining_label, s, t, accent)
+                    nav_item(mut v, "nav-updates", "App Updates", ICON_REFRESH, .AppUpdates, ui.Color { r: 0.25, g: 0.5, b: 1.0, a: 1.0 }, pending_label, s, t, accent)
+                    nav_item(mut v, "nav-leftovers", "Leftovers", ICON_FOLDER, .Leftovers, ui.Color { r: 1.0, g: 0.5, b: 0.25, a: 1.0 }, "", s, t, accent)
                 }
-                group_header(mut v, "group-tools", "Tools", 2, s.groups_collapsed[2], t)
+                group_header(mut v, "group-tools", "LAB TOOLS", 2, s.groups_collapsed[2], t)
                 if group_open(s, 2) {
-                    nav_item(mut v, "nav-space", "Space Explorer", "folder.fill", .SpaceExplorer, ui.Color { r: 0.25, g: 0.55, b: 1.0, a: 1.0 }, "", s, t, accent)
-                    nav_item(mut v, "nav-duplicates", "Duplicate Finder", "doc.on.doc.fill", .DuplicateFinder, ui.Color { r: 0.6, g: 0.4, b: 0.95, a: 1.0 }, "", s, t, accent)
-                    nav_item(mut v, "nav-photos", "Similar Photos", "photo.fill", .SimilarPhotos, ui.Color { r: 1.0, g: 0.45, b: 0.65, a: 1.0 }, "", s, t, accent)
-                    nav_item(mut v, "nav-cleanup", "Cleanup", "trash.fill", .Cleanup, ui.Color { r: 0.6, g: 0.62, b: 0.65, a: 1.0 }, "", s, t, accent)
-                    nav_item(mut v, "nav-developer", "Developer Cleanup", "hammer.fill", .DeveloperCleanup, ui.Color { r: 0.45, g: 0.7, b: 0.7, a: 1.0 }, "", s, t, accent)
+                    nav_item(mut v, "nav-space", "Space Explorer", ICON_DRIVE, .SpaceExplorer, ui.Color { r: 0.25, g: 0.55, b: 1.0, a: 1.0 }, "", s, t, accent)
+                    nav_item(mut v, "nav-duplicates", "Duplicate Finder", ICON_FILES, .DuplicateFinder, ui.Color { r: 0.6, g: 0.4, b: 0.95, a: 1.0 }, "", s, t, accent)
+                    nav_item(mut v, "nav-photos", "Similar Photos", ICON_PHOTO, .SimilarPhotos, ui.Color { r: 1.0, g: 0.45, b: 0.65, a: 1.0 }, "", s, t, accent)
+                    nav_item(mut v, "nav-cleanup", "Cleanup", ICON_TRASH, .Cleanup, ui.Color { r: 0.6, g: 0.62, b: 0.65, a: 1.0 }, "", s, t, accent)
+                    nav_item(mut v, "nav-developer", "Developer Cleanup", ICON_WRENCH, .DeveloperCleanup, ui.Color { r: 0.45, g: 0.7, b: 0.7, a: 1.0 }, "", s, t, accent)
                 }
             }
         }
         ui.kit.divider_h(mut v, "sidebar-footer-divider", th)
-        nav_item(mut v, "nav-settings", "Settings", "gearshape.fill", .Settings, ui.Color { r: 0.6, g: 0.62, b: 0.65, a: 1.0 }, "", s, t, accent)
-        v.text("version", "Version 0.1.0", foot_st)
+        nav_item(mut v, "nav-settings", "Settings", ICON_GEAR, .Settings, ui.Color { r: 0.6, g: 0.62, b: 0.65, a: 1.0 }, "", s, t, accent)
+        if !compact {
+            v.text("version", "blood lab · v0.1.0", foot_st)
+        }
     }
 }
 
@@ -938,8 +1819,8 @@ priv fn hero(s: State, mut v: ui.View<Msg>, t: ui.Theme, th: ui.tokens.Theme) {
     let hero_st = v.style(ui.Style {
         radius: 16.0, corners: .Squircle, clip_children: true
         gradient: .Some(ui.Gradient {
-            from: ui.Color { r: 0.16, g: 0.12, b: 0.5, a: 1.0 }
-            to: ui.Color { r: 0.1, g: 0.5, b: 0.95, a: 1.0 }
+            from: blood_deep()
+            to: blood_red()
         })
         fade_enter: true, enter_dy: 6.0
     })
@@ -955,42 +1836,32 @@ priv fn hero(s: State, mut v: ui.View<Msg>, t: ui.Theme, th: ui.tokens.Theme) {
         color: .Some(ui.Color { r: 0.08, g: 0.1, b: 0.3, a: 1.0 })
         font: ui.Font.sized(13.5, ui.FACE_SEMIBOLD)
     })
-    let screen_st = v.style(ui.Style {
-        bg: .Some(ui.Color { r: 0.85, g: 0.87, b: 0.9, a: 1.0 })
-        radius: 14.0, corners: .Squircle, pad: ui.Insets.all(6.0)
-    })
-    let inner_st = v.style(ui.Style {
-        radius: 8.0, clip_children: true
-        gradient: .Some(ui.Gradient {
-            from: ui.Color { r: 0.55, g: 0.35, b: 0.95, a: 1.0 }
-            to: ui.Color { r: 0.2, g: 0.65, b: 1.0, a: 1.0 }
-            vertical: true
-        })
-    })
-    let stand_st = v.style(ui.Style {
-        bg: .Some(ui.Color { r: 0.62, g: 0.65, b: 0.7, a: 1.0 }), radius: 3.0
+    let stage_st = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(0x0a0a0au32, 1.0))
+        radius: 18.0, corners: .Squircle, clip_children: true
+        shadow_blur: 28.0, shadow_dy: 10.0, shadow_alpha: 0.35
     })
     let purge: u64 = purgeable_gb(s)
     let found: u64 = reclaimable_items(s)
     let pct: u64 = (s.scan_progress * 100.0).to_u64()
     let area: str = scan_area_at(s.scan_progress)
     let hero_title: str = if purge == 0 && s.scan_done {
-        "Your Mac is clean"
+        "Patient is clean"
     } else if s.scan_done {
-        "Scan complete"
+        "Sample analyzed"
     } else {
-        "Smart Scan"
+        "Blood Draw"
     }
     let hero_desc: str = if s.scan_active {
-        "Checking ${area}... ${pct}%"
+        "Drawing sample · ${area}... ${pct}%"
     } else if s.scan_done && purge > 0 {
-        "${found} items found. ${purge} GB can be reclaimed."
+        "${found} clots found · ${purge} GB can be drained."
     } else if s.scan_done {
-        "Nothing left to reclaim. Nice work."
+        "Nothing left to drain. Nice and clean."
     } else {
-        "Check caches, logs, and other removable files without changing them."
+        "Drawing a sample from caches, logs and leftovers — read-only, nothing removed yet."
     }
-    v.row("hero", ui.Box { style: hero_st, pad: ui.Insets.all(24.0), gap: 20.0, align: .Center, h: .Fixed(190.0) }) { mut v =>
+    v.row("hero", ui.Box { style: hero_st, pad: ui.Insets.all(24.0), gap: 20.0, align: .Center, h: .Fixed(272.0) }) { mut v =>
         v.col("hero-copy", ui.Box { w: .Fixed(330.0), gap: 12.0 }) { mut v =>
             v.text("hero-title", hero_title, title_st)
             v.text("hero-desc", hero_desc, desc_st)
@@ -1006,28 +1877,23 @@ priv fn hero(s: State, mut v: ui.View<Msg>, t: ui.Theme, th: ui.tokens.Theme) {
                 v.row("hero-clean-row", ui.Box { gap: 10.0, align: .Center }) { mut v =>
                     v.button_box("clean-now", "Clean Now", .Hug, .Fixed(36.0), white_btn, .CleanSmart)
                     ui.kit.button(
-                        mut v, "scan-again", "Scan Again",
+                        mut v, "scan-again", "Draw Again",
                         ui.kit.ButtonStyle { kind: .Ghost }, .Dark, .StartScan
                     )
                 }
             } else if s.scan_done {
-                v.button_box("scan-again-2", "Scan Again", .Hug, .Fixed(36.0), white_btn, .StartScan)
+                v.button_box("scan-again-2", "Draw Again", .Hug, .Fixed(36.0), white_btn, .StartScan)
             } else {
-                v.button_box("scan-btn", "Scan this Mac", .Hug, .Fixed(36.0), white_btn, .StartScan)
+                v.button_box("scan-btn", "Start Blood Draw", .Hug, .Fixed(36.0), white_btn, .StartScan)
             }
         }
         v.space()
-        v.col("hero-art", ui.Box { gap: 0.0, align: .Center }) { mut v =>
-            v.row("imac-screen", ui.Box { style: screen_st, w: .Fixed(180.0), h: .Fixed(118.0) }) { mut v =>
-                v.row("imac-inner", ui.Box { style: inner_st, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                    v.icon(
-                        "imac-sparkle", "sparkles", ui.Size { w: 28.0, h: 28.0 },
-                        ui.IconSpec { tint: .Color { color: white() } }
-                    )
-                }
+        v.stack("hero-art", ui.Box { style: stage_st, w: .Fixed(300.0), h: .Fixed(200.0), align: .Center, justify: .Center }) { mut v =>
+            for layer in 0..FLUID_LAYERS {
+                let l: u64 = layer
+                v.canvas("fluid-layer-${l}", ui.Size { w: 300.0, h: 200.0 }, |mut c, _| { paint_fluid_layer(mut c, s.fluid, l) })
             }
-            v.rect("imac-stand", ui.Box { style: stand_st, w: .Fixed(16.0), h: .Fixed(16.0) })
-            v.rect("imac-base", ui.Box { style: stand_st, w: .Fixed(84.0), h: .Fixed(7.0) })
+            v.canvas("fluid-gloss", ui.Size { w: 300.0, h: 200.0 }, |mut c, _| { paint_fluid_gloss(mut c, s.fluid) })
         }
         let _ = th
     }
@@ -1074,10 +1940,14 @@ priv fn scope_bar(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
 
 priv fn storage_card(s: State, mut v: ui.View<Msg>, t: ui.Theme, th: ui.tokens.Theme) {
     let purge: u64 = purgeable_gb(s)
-    let used_only: u64 = TOTAL_DISK_GB - s.available_gb - purge
-    let used_total: u64 = used_only + purge
-    let used_n: u64 = used_only * 48 / TOTAL_DISK_GB
-    let purge_n: u64 = purge * 48 / TOTAL_DISK_GB
+    let root_total: u64 = if s.disk_total_b[0] > 0 { s.disk_total_b[0] } else { 1 }
+    let root_free_raw: u64 = s.available_gb * GIB
+    let root_free_b: u64 = if root_free_raw > root_total { root_total } else { root_free_raw }
+    let purge_b: u64 = purge * GIB
+    let used_total_b: u64 = if root_total > root_free_b { root_total - root_free_b } else { 0 }
+    let used_only_b: u64 = if used_total_b > purge_b { used_total_b - purge_b } else { 0 }
+    let used_n: u64 = used_only_b * 48 / root_total
+    let purge_n: u64 = purge_b * 48 / root_total
     let label_st = v.style(ui.Style {
         color: .Some(t.text), font: ui.Font.sized(13.5, ui.FACE_SEMIBOLD)
     })
@@ -1085,7 +1955,7 @@ priv fn storage_card(s: State, mut v: ui.View<Msg>, t: ui.Theme, th: ui.tokens.T
         color: .Some(t.muted), font: ui.Font.sized(12.5, ui.FACE_REGULAR)
     })
     let sky_st = v.style(ui.Style {
-        bg: .Some(ui.Color { r: 0.25, g: 0.6, b: 1.0, a: 1.0 }), radius: 2.0
+        bg: .Some(blood_red()), radius: 2.0
     })
     let orange_st = v.style(ui.Style {
         bg: .Some(ui.Color { r: 1.0, g: 0.6, b: 0.2, a: 1.0 }), radius: 2.0
@@ -1093,23 +1963,19 @@ priv fn storage_card(s: State, mut v: ui.View<Msg>, t: ui.Theme, th: ui.tokens.T
     let free_st = v.style(ui.Style { bg: .Some(t.border), radius: 2.0 })
     let tile = tile_style(mut v, t.subtle)
     let card = card_style(mut v, t, s.animate_transitions)
-    v.col("storage-card", ui.Box { style: card, pad: ui.Insets.all(16.0), gap: 12.0 }) { mut v =>
+    v.col("storage-card", ui.Box { style: card, pad: ui.Insets.all(16.0), gap: 18.0 }) { mut v =>
         v.row("drive-row", ui.Box { gap: 12.0, align: .Center }) { mut v =>
             v.row("drive-tile", ui.Box { style: tile, w: .Fixed(40.0), h: .Fixed(40.0), align: .Center, justify: .Center }) { mut v =>
-                v.icon(
-                    "drive-icon", "internaldrive.fill",
-                    ui.Size { w: 20.0, h: 20.0 },
-                    ui.IconSpec { tint: .Color { color: t.text } }
-                )
+                blood_icon(mut v, "drive-icon", ICON_DRIVE, 20.0, t.text)
             }
             v.col("drive-labels", ui.Box { gap: 1.0 }) { mut v =>
-                v.text("drive-name", "Macintosh HD", label_st)
-                v.text("drive-sub", "Startup disk", muted_st)
+                v.text("drive-name", DISK_NAMES[0], label_st)
+                v.text("drive-sub", DISK_SUBS[0], muted_st)
             }
             v.space()
             v.text(
                 "drive-free",
-                "${s.available_gb} GB available of ${TOTAL_DISK_GB} GB",
+                "${fmt_bytes(root_free_b)} available of ${fmt_bytes(root_total)}",
                 label_st
             )
             ui.kit.icon_button(
@@ -1131,18 +1997,63 @@ priv fn storage_card(s: State, mut v: ui.View<Msg>, t: ui.Theme, th: ui.tokens.T
         }
         v.row("storage-legend", ui.Box { gap: 16.0, align: .Center }) { mut v =>
             v.rect("legend-used-dot", ui.Box { style: sky_st, w: .Fixed(8.0), h: .Fixed(8.0) })
-            v.text("legend-used", "Used ${used_total} GB", muted_st)
+            v.text("legend-used", "In circulation ${fmt_bytes(used_total_b)}", muted_st)
             v.rect("legend-purge-dot", ui.Box { style: orange_st, w: .Fixed(8.0), h: .Fixed(8.0) })
-            v.text("legend-purge", "Purgeable ${purge} GB", muted_st)
+            v.text("legend-purge", "Clotted (purgeable) ${purge} GB", muted_st)
             v.space()
-            v.text("legend-free", "Free ${s.available_gb} GB", muted_st)
+            v.text("legend-free", "Free ${fmt_bytes(root_free_b)}", muted_st)
+        }
+        ui.kit.divider_h(mut v, "disks-div", th)
+        for d in 1..4u64 {
+            // Every disk gets the same full block as wildos-root above:
+            // header row, segmented bar, and legend row, with real sizes.
+            let total_b: u64 = s.disk_total_b[d]
+            let free_b: u64 = s.disk_free_b[d]
+            let used_b: u64 = s.disk_used_b[d]
+            let mounted: bool = s.disk_mounted[d]
+            let total_s: str = fmt_bytes(total_b)
+            let free_s: str = fmt_bytes(free_b)
+            let used_s: str = fmt_bytes(used_b)
+            let used_n_d: u64 = if total_b > 0 { used_b * 48 / total_b } else { 0 }
+            let right_s: str = if mounted { "${free_s} available of ${total_s}" } else { "Not mounted" }
+            v.col_ix(d, ui.Box { gap: 8.0 }) { mut v =>
+                v.row_ix(d, ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                    v.row_ix(d, ui.Box { style: tile, w: .Fixed(40.0), h: .Fixed(40.0), align: .Center, justify: .Center }) { mut v =>
+                        blood_icon(mut v, "disk-icon", ICON_DRIVE, 20.0, t.text)
+                    }
+                    v.col_ix(d, ui.Box { gap: 1.0 }) { mut v =>
+                        v.text("disk-name", DISK_NAMES[d], label_st)
+                        v.text("disk-sub", DISK_SUBS[d], muted_st)
+                    }
+                    v.space()
+                    v.text("disk-free-${d}", right_s, label_st)
+                }
+                v.row_ix(d, ui.Box { gap: 2.0, h: .Fixed(12.0) }) { mut v =>
+                    for i in 0..48u64 {
+                        let seg_st_d = if mounted && i < used_n_d { sky_st } else { free_st }
+                        v.rect("dseg-${d}-${i}", ui.Box { style: seg_st_d, w: .Fixed(11.0), h: .Fixed(12.0) })
+                    }
+                }
+                v.row_ix(d, ui.Box { gap: 16.0, align: .Center }) { mut v =>
+                    v.rect("dlegend-used-dot-${d}", ui.Box { style: sky_st, w: .Fixed(8.0), h: .Fixed(8.0) })
+                    if mounted {
+                        v.text("dlegend-used-${d}", "In circulation ${used_s}", muted_st)
+                        v.space()
+                        v.text("dlegend-free-${d}", "Free ${free_s}", muted_st)
+                    } else {
+                        v.text("dlegend-used-${d}", "Total ${total_s}", muted_st)
+                        v.space()
+                        v.text("dlegend-free-${d}", "Not mounted", muted_st)
+                    }
+                }
+            }
         }
     }
 }
 
 priv fn tool_card(
     mut v: ui.View<Msg>, key: str, page: Page, title: str, desc: str,
-    color: ui.Color, symbol: str, t: ui.Theme, animate: bool
+    color: ui.Color, kind: u64, t: ui.Theme, animate: bool
 ) {
     let card = card_style(mut v, t, animate)
     let label_st = v.style(ui.Style {
@@ -1155,10 +2066,7 @@ priv fn tool_card(
     v.row(key, ui.Box { style: card, pad: ui.Insets.all(16.0), gap: 12.0, align: .Center }) { mut v =>
         v.on_click(.Select(page))
         v.row("tile", ui.Box { style: tile, w: .Fixed(44.0), h: .Fixed(44.0), align: .Center, justify: .Center }) { mut v =>
-            v.icon(
-                "tile-icon", symbol, ui.Size { w: 22.0, h: 22.0 },
-                ui.IconSpec { tint: .Color { color: white() } }
-            )
+            blood_icon(mut v, "tile-icon", kind, 22.0, white())
         }
         v.col("texts", ui.Box { gap: 2.0 }) { mut v =>
             v.text("title", title, label_st)
@@ -1180,32 +2088,53 @@ priv fn overview_page(s: State, mut v: ui.View<Msg>, t: ui.Theme, th: ui.tokens.
         hero(s, mut v, t, th)
         scope_bar(s, mut v, t)
         storage_card(s, mut v, t, th)
-        v.text("tools-heading", "Tools", head_st)
+        v.text("tools-heading", "Lab Tools", head_st)
         v.row("tools-row-1", ui.Box { gap: 14.0 }) { mut v =>
             tool_card(
                 mut v, "tool-space", .SpaceExplorer, "Space Explorer",
                 "Find what uses most disk space",
-                ui.Color { r: 0.15, g: 0.5, b: 1.0, a: 1.0 }, "folder.fill", t, s.animate_transitions
+                ui.Color { r: 0.15, g: 0.5, b: 1.0, a: 1.0 }, ICON_DRIVE, t, s.animate_transitions
             )
             tool_card(
                 mut v, "tool-duplicates", .DuplicateFinder, "Duplicate Finder",
                 "Files with identical contents",
-                ui.Color { r: 0.6, g: 0.35, b: 0.95, a: 1.0 }, "doc.on.doc.fill", t, s.animate_transitions
+                ui.Color { r: 0.6, g: 0.35, b: 0.95, a: 1.0 }, ICON_FILES, t, s.animate_transitions
             )
         }
         v.row("tools-row-2", ui.Box { gap: 14.0 }) { mut v =>
             tool_card(
                 mut v, "tool-uninstaller", .Uninstaller, "Uninstaller",
                 "Remove apps and related files",
-                ui.Color { r: 1.0, g: 0.55, b: 0.15, a: 1.0 }, "shippingbox.fill", t, s.animate_transitions
+                ui.Color { r: 1.0, g: 0.55, b: 0.15, a: 1.0 }, ICON_BOX, t, s.animate_transitions
             )
             tool_card(
                 mut v, "tool-performance", .Performance, "Performance",
                 "Memory and background activity",
-                ui.Color { r: 0.15, g: 0.75, b: 0.45, a: 1.0 }, "speedometer", t, s.animate_transitions
+                ui.Color { r: 0.15, g: 0.75, b: 0.45, a: 1.0 }, ICON_GAUGE, t, s.animate_transitions
             )
         }
         let _ = accent
+    }
+}
+
+pub fn check_ok(value: str) -> bool {
+    value != "Unknown" && value != "Not detected" && value != "Inactive" && value != "Disabled"
+}
+
+priv fn raw_check_value(s: State, i: u64) -> str {
+    if s.check_status[i].len() > 0u64 {
+        s.check_status[i]
+    } else {
+        protection_check_default(s.platform, i)
+    }
+}
+
+priv fn check_value(s: State, i: u64) -> str {
+    let raw: str = raw_check_value(s, i)
+    if s.protection_protected && !check_ok(raw) {
+        "Protected"
+    } else {
+        raw
     }
 }
 
@@ -1219,128 +2148,142 @@ priv fn protection_page(s: State, mut v: ui.View<Msg>, t: ui.Theme, th: ui.token
     let big_st = v.style(ui.Style {
         color: .Some(t.text), font: ui.Font.sized(17.0, ui.FACE_SEMIBOLD)
     })
+    let plat: Platform = s.platform
+    let pname: str = platform_name(plat)
     let pct: u64 = (s.protection_progress * 100.0).to_u64()
     let status_title: str = if s.protection_scanning {
         "Auditing safeguards..."
+    } else if s.protection_protected {
+        "Safeguards protected"
     } else if s.protection_done {
         "Audit complete"
     } else {
         "Check built-in safeguards"
     }
     let status_desc: str = if s.protection_scanning {
-        "Checking built-in safeguards... ${pct}%"
+        "Checking ${pname} safeguards... ${pct}%"
+    } else if s.protection_protected {
+        "All ${pname} safeguards are active and protected."
     } else if s.protection_done {
-        "All built-in safeguards look healthy."
+        "All ${pname} safeguards look healthy."
     } else {
-        "The audit reads current settings and does not change your Mac. It is a configuration review, not a malware scan."
+        protection_desc(plat)
     }
-    let tile = tile_style(mut v, ui.Color { r: 0.15, g: 0.75, b: 0.4, a: 1.0 })
     let card = card_style(mut v, t, s.animate_transitions)
+    let chip_st = v.style(ui.Style {
+        bg: .Some(t.subtle), radius: 8.0, pad: ui.Insets.xy(10.0, 6.0)
+    })
+    // Text-only status pills for the safeguards list (no icons).
+    let pill_ok_st = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(0x16a34au32, 0.18)), radius: 8.0, pad: ui.Insets.xy(9.0, 4.0)
+    })
+    let pill_warn_st = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(0xf59e0bu32, 0.16)), radius: 8.0, pad: ui.Insets.xy(9.0, 4.0)
+    })
+    let pill_ok_text = v.style(ui.Style {
+        color: .Some(ui.Color.from_rgb(0x4ade80u32, 1.0)), font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD)
+    })
+    let pill_warn_text = v.style(ui.Style {
+        color: .Some(ui.Color.from_rgb(0xfbbf24u32, 1.0)), font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD)
+    })
+    let ok_count: u64 = 0
+    for i in 0..5u64 {
+        if check_ok(check_value(s, i)) { ok_count += 1 }
+    }
     v.col("protection", ui.Box { gap: 16.0 }) { mut v =>
-        v.row("protection-hero", ui.Box { style: card, pad: ui.Insets.all(16.0), gap: 14.0, align: .Center }) { mut v =>
-            v.row("shield-tile", ui.Box { style: tile, w: .Fixed(48.0), h: .Fixed(48.0), align: .Center, justify: .Center }) { mut v =>
-                v.icon(
-                    "shield-icon", "shield.fill", ui.Size { w: 24.0, h: 24.0 },
-                    ui.IconSpec { tint: .Color { color: white() } }
-                )
-            }
-            v.col("protection-status", ui.Box { gap: 2.0 }) { mut v =>
+        // Kudu Privacy Shield-style header: title/description on the left,
+        // right action holding the platform badge, Scan and Protect All.
+        v.row("protection-hero", ui.Box { style: card, pad: ui.Insets.all(18.0), gap: 14.0, align: .Center }) { mut v =>
+            v.col("protection-status", ui.Box { gap: 3.0 }) { mut v =>
                 v.text("protection-title", status_title, big_st)
                 v.text("protection-desc", status_desc, muted_st)
             }
             v.space()
-            if s.protection_scanning {
-                ui.kit.progress_bar(
-                    mut v, "protection-progress", s.protection_progress, 180.0, th
-                )
-            } else {
-                ui.kit.button(
-                    mut v, "run-protection-scan", "Run Audit",
-                    ui.kit.ButtonStyle { kind: .Primary }, th, .StartProtectionScan
-                )
+            v.row("protection-actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.row("platform-badge", ui.Box { style: chip_st, gap: 6.0, align: .Center }) { mut v =>
+                    v.icon(
+                        "platform-icon", platform_icon(plat), ui.Size { w: 14.0, h: 14.0 },
+                        ui.IconSpec { tint: .Color { color: t.text } }
+                    )
+                    v.text("platform-label", pname, muted_st)
+                }
+                if s.protection_scanning {
+                    ui.kit.progress_bar(
+                        mut v, "protection-progress", s.protection_progress, 180.0, th
+                    )
+                } else {
+                    ui.kit.button(
+                        mut v, "run-protection-scan", "Scan",
+                        ui.kit.ButtonStyle { kind: .Secondary }, th, .StartProtectionScan
+                    )
+                    ui.kit.button(
+                        mut v, "protect-all", "Protect All",
+                        ui.kit.ButtonStyle { kind: .Primary, disabled: s.protection_protected },
+                        th, .ProtectAll
+                    )
+                }
             }
         }
         // The audit only reads settings; results are listed below.
-        v.col("protection-checks", ui.Box { style: card, pad: ui.Insets.all(16.0), gap: 10.0 }) { mut v =>
-            v.text("checks-heading", "Built-in safeguards", label_st)
-            v.row("check-1", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                v.icon("check-1-icon", "checkmark.circle.fill", ui.Size { w: 16.0, h: 16.0 }, ui.IconSpec { tint: .Color { color: accent } })
-                v.text("check-1-label", "Gatekeeper", label_st)
+        // Rows are plain label + text status pill, no per-row icons.
+        v.col("protection-checks", ui.Box { style: card, pad: ui.Insets.all(16.0), gap: 2.0 }) { mut v =>
+            v.row("checks-head", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 8.0 } }) { mut v =>
+                v.text("checks-heading", "Built-in safeguards · ${pname}", label_st)
                 v.space()
-                v.text("check-1-value", "On", muted_st)
+                v.text("checks-count", "${ok_count} of 5 active", muted_st)
             }
-            v.row("check-2", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                v.icon("check-2-icon", "checkmark.circle.fill", ui.Size { w: 16.0, h: 16.0 }, ui.IconSpec { tint: .Color { color: accent } })
-                v.text("check-2-label", "FileVault", label_st)
-                v.space()
-                v.text("check-2-value", "On", muted_st)
-            }
-            v.row("check-3", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                v.icon("check-3-icon", "checkmark.circle.fill", ui.Size { w: 16.0, h: 16.0 }, ui.IconSpec { tint: .Color { color: accent } })
-                v.text("check-3-label", "Firewall", label_st)
-                v.space()
-                v.text("check-3-value", "On", muted_st)
-            }
-            v.row("check-4", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                v.icon("check-4-icon", "checkmark.circle.fill", ui.Size { w: 16.0, h: 16.0 }, ui.IconSpec { tint: .Color { color: accent } })
-                v.text("check-4-label", "System Integrity Protection", label_st)
-                v.space()
-                v.text("check-4-value", "Enabled", muted_st)
-            }
-            v.row("check-5", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                v.icon("check-5-icon", "checkmark.circle.fill", ui.Size { w: 16.0, h: 16.0 }, ui.IconSpec { tint: .Color { color: accent } })
-                v.text("check-5-label", "XProtect Metadata", label_st)
-                v.space()
-                v.text("check-5-value", "Up to date", muted_st)
+            for i in 0..5u64 {
+                let value: str = check_value(s, i)
+                let ok: bool = check_ok(value)
+                if i > 0 { ui.kit.divider_h(mut v, "check-div-${i}", th) }
+                v.row_ix(i, ui.Box { gap: 8.0, align: .Center, pad: ui.Insets.xy(0.0, 8.0) }) { mut v =>
+                    v.text("check-label", protection_check_label(plat, i), label_st)
+                    v.space()
+                    v.row_ix(i, ui.Box { style: if ok { pill_ok_st } else { pill_warn_st }, align: .Center }) { mut v =>
+                        v.text("check-value", value, if ok { pill_ok_text } else { pill_warn_text })
+                    }
+                }
             }
             v.text(
                 "checks-note",
-                "A failed or unavailable check stays unknown, as in PureMac.",
+                "A failed or unavailable check stays unknown.",
                 muted_st
             )
         }
         v.col("permissions-card", ui.Box { style: card, pad: ui.Insets.all(16.0), gap: 12.0 }) { mut v =>
             v.row("permissions-head", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                // Library icon: person.fill.
                 v.icon(
-                    "permissions-icon", "hand.raised.fill",
-                    ui.Size { w: 20.0, h: 20.0 },
+                    "permissions-icon", "person.fill", ui.Size { w: 20.0, h: 20.0 },
                     ui.IconSpec { tint: .Color { color: ui.Color { r: 1.0, g: 0.45, b: 0.65, a: 1.0 } } }
                 )
                 v.col("permissions-texts", ui.Box { gap: 1.0 }) { mut v =>
                     v.text("permissions-title", "App permissions", label_st)
                     v.text(
                         "permissions-desc",
-                        "Review which apps can access private data and hardware.",
+                        "Review which apps can access private data and hardware on ${pname}.",
                         muted_st
                     )
                 }
             }
-            let chip_st = v.style(ui.Style {
-                bg: .Some(t.subtle), radius: 8.0, pad: ui.Insets.xy(10.0, 6.0)
-            })
             v.row("permission-chips", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                v.row("chip-fda", ui.Box { style: chip_st, gap: 7.0, align: .Center }) { mut v =>
-                    v.icon("chip-fda-icon", "internaldrive.fill", ui.Size { w: 14.0, h: 14.0 }, ui.IconSpec { tint: .Color { color: t.text } })
-                    v.text("chip-fda-label", "Full Disk Access", label_st)
-                }
-                v.row("chip-location", ui.Box { style: chip_st, gap: 7.0, align: .Center }) { mut v =>
-                    v.icon("chip-location-icon", "location.fill", ui.Size { w: 14.0, h: 14.0 }, ui.IconSpec { tint: .Color { color: t.text } })
-                    v.text("chip-location-label", "Location", label_st)
-                }
-                v.row("chip-camera", ui.Box { style: chip_st, gap: 7.0, align: .Center }) { mut v =>
-                    v.icon("chip-camera-icon", "camera.fill", ui.Size { w: 14.0, h: 14.0 }, ui.IconSpec { tint: .Color { color: t.text } })
-                    v.text("chip-camera-label", "Camera", label_st)
-                }
-                v.row("chip-mic", ui.Box { style: chip_st, gap: 7.0, align: .Center }) { mut v =>
-                    v.icon("chip-mic-icon", "mic.fill", ui.Size { w: 14.0, h: 14.0 }, ui.IconSpec { tint: .Color { color: t.text } })
-                    v.text("chip-mic-label", "Microphone", label_st)
+                for i in 0..4u64 {
+                    v.row_ix(i, ui.Box { style: chip_st, gap: 7.0, align: .Center }) { mut v =>
+                        // Library icons: folder.fill, pin.fill, eye, message.fill.
+                        v.icon(
+                            "chip-icon", permission_icon(i), ui.Size { w: 14.0, h: 14.0 },
+                            ui.IconSpec { tint: .Color { color: t.text } }
+                        )
+                        v.text("chip-label", permission_label(plat, i), label_st)
+                    }
                 }
             }
         }
         v.col("browser-card", ui.Box { style: card, pad: ui.Insets.all(16.0), gap: 12.0 }) { mut v =>
             v.row("browser-head", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                // Library icon: globe.
                 v.icon(
-                    "browser-icon", "safari.fill", ui.Size { w: 20.0, h: 20.0 },
+                    "browser-icon", "globe", ui.Size { w: 20.0, h: 20.0 },
                     ui.IconSpec { tint: .Color { color: accent } }
                 )
                 v.col("browser-texts", ui.Box { gap: 1.0 }) { mut v =>
@@ -1354,15 +2297,15 @@ priv fn protection_page(s: State, mut v: ui.View<Msg>, t: ui.Theme, th: ui.token
             }
             v.row("browser-links", ui.Box { gap: 8.0, align: .Center }) { mut v =>
                 ui.kit.button(
-                    mut v, "safari-guide", "Safari privacy guide",
-                    ui.kit.ButtonStyle { kind: .Ghost }, th, .OpenSafariGuide
+                    mut v, "browser-primary-guide", browser_primary_label(plat),
+                    ui.kit.ButtonStyle { kind: .Ghost }, th, .OpenBrowserGuide(0)
                 )
                 ui.kit.button(
                     mut v, "chrome-guide", "Chrome privacy guide",
-                    ui.kit.ButtonStyle { kind: .Ghost }, th, .OpenChromeGuide
+                    ui.kit.ButtonStyle { kind: .Ghost }, th, .OpenBrowserGuide(1)
                 )
                 v.space()
-                v.text("browser-note", "Safari: Settings > Privacy", muted_st)
+                v.text("browser-note", browser_note(plat), muted_st)
             }
         }
     }
@@ -1389,7 +2332,7 @@ priv fn performance_page(s: State, mut v: ui.View<Msg>, t: ui.Theme, th: ui.toke
     let cpu_now: u64 = CPU_HISTORY[(23 + s.monitor_tick) % 24]
     let mem_gb: u64 = s.memory_used_pct * 16 / 100
     let sky_st = v.style(ui.Style {
-        bg: .Some(ui.Color { r: 0.25, g: 0.6, b: 1.0, a: 1.0 }), radius: 2.0
+        bg: .Some(blood_red()), radius: 2.0
     })
     let pink_st = v.style(ui.Style {
         bg: .Some(ui.Color { r: 1.0, g: 0.4, b: 0.85, a: 1.0 }), radius: 2.0
@@ -1701,11 +2644,7 @@ priv fn apple_features_page(s: State, mut v: ui.View<Msg>, t: ui.Theme, th: ui.t
                 for i in 0..5u64 {
                     if i > 0 { ui.kit.divider_h(mut v, "apple-storage-div-${i}", th) }
                     v.row_ix(i, ui.Box { gap: 12.0, align: .Center }) { mut v =>
-                        v.icon(
-                            "apple-storage-icon", "internaldrive.fill",
-                            ui.Size { w: 20.0, h: 20.0 },
-                            ui.IconSpec { tint: .Color { color: t.muted } }
-                        )
+                        blood_icon(mut v, "apple-storage-icon", ICON_DRIVE, 20.0, t.muted)
                         v.col("apple-storage-texts", ui.Box { gap: 1.0 }) { mut v =>
                             v.text("apple-storage-name", storage_name(i), label_st)
                             v.text("apple-storage-sub", storage_sub(i), muted_st)
@@ -1746,11 +2685,7 @@ priv fn uninstaller_page(s: State, mut v: ui.View<Msg>, t: ui.Theme, th: ui.toke
     let card = card_style(mut v, t, s.animate_transitions)
     v.col("uninstaller", ui.Box { gap: 16.0 }) { mut v =>
         v.row("uninstaller-summary", ui.Box { style: card, pad: ui.Insets.all(16.0), gap: 12.0, align: .Center }) { mut v =>
-            v.icon(
-                "uninstaller-icon", "shippingbox.fill",
-                ui.Size { w: 28.0, h: 28.0 },
-                ui.IconSpec { tint: .Color { color: ui.Color { r: 1.0, g: 0.55, b: 0.15, a: 1.0 } } }
-            )
+            blood_icon(mut v, "uninstaller-icon", ICON_BOX, 28.0, ui.Color { r: 1.0, g: 0.55, b: 0.15, a: 1.0 })
             v.col("uninstaller-summary-texts", ui.Box { gap: 1.0 }) { mut v =>
                 v.text("uninstaller-count", "${remaining} apps installed", label_st)
                 v.text("uninstaller-sub", "Pick the apps to remove with their files.", muted_st)
@@ -1805,11 +2740,7 @@ priv fn app_updates_page(s: State, mut v: ui.View<Msg>, t: ui.Theme, th: ui.toke
     let card = card_style(mut v, t, s.animate_transitions)
     v.col("app-updates", ui.Box { gap: 16.0 }) { mut v =>
         v.row("updates-summary", ui.Box { style: card, pad: ui.Insets.all(16.0), gap: 12.0, align: .Center }) { mut v =>
-            v.icon(
-                "updates-icon", "arrow.clockwise.circle.fill",
-                ui.Size { w: 28.0, h: 28.0 },
-                ui.IconSpec { tint: .Color { color: accent } }
-            )
+            blood_icon(mut v, "updates-icon", ICON_REFRESH, 28.0, accent)
             v.col("updates-summary-texts", ui.Box { gap: 1.0 }) { mut v =>
                 v.text("updates-count", "${pending} updates available", label_st)
                 v.text(
@@ -2078,10 +3009,7 @@ priv fn duplicate_finder_page(s: State, mut v: ui.View<Msg>, t: ui.Theme, th: ui
     let card = card_style(mut v, t, s.animate_transitions)
     v.col("duplicate-finder", ui.Box { gap: 16.0 }) { mut v =>
         v.row("dupe-summary", ui.Box { style: card, pad: ui.Insets.all(16.0), gap: 12.0, align: .Center }) { mut v =>
-            v.icon(
-                "dupe-icon", "doc.on.doc.fill", ui.Size { w: 28.0, h: 28.0 },
-                ui.IconSpec { tint: .Color { color: ui.Color { r: 0.6, g: 0.35, b: 0.95, a: 1.0 } } }
-            )
+            blood_icon(mut v, "dupe-icon", ICON_FILES, 28.0, ui.Color { r: 0.6, g: 0.35, b: 0.95, a: 1.0 })
             v.col("dupe-summary-texts", ui.Box { gap: 1.0 }) { mut v =>
                 v.text("dupe-count", "3 duplicate groups", label_st)
                 v.text("dupe-reclaim", "${reclaimable_mb} MB can be reclaimed", muted_st)
@@ -2216,10 +3144,7 @@ priv fn photo_card(s: State, mut v: ui.View<Msg>, i: u64, t: ui.Theme, accent: u
             v.text("photo-state", "Removed", muted_st)
         } else {
             v.row("photo-area", ui.Box { style: photo_st, h: .Fixed(84.0), align: .Center, justify: .Center }) { mut v =>
-                v.icon(
-                    "photo-icon", "photo.fill", ui.Size { w: 30.0, h: 30.0 },
-                    ui.IconSpec { tint: .Color { color: white() } }
-                )
+                blood_icon(mut v, "photo-icon", ICON_PHOTO, 30.0, white())
             }
             v.text("photo-name", PHOTO_NAMES[i], label_st)
             v.text(
@@ -2313,7 +3238,7 @@ priv fn category_page(s: State, mut v: ui.View<Msg>, t: ui.Theme, th: ui.tokens.
                 v.text("category-left", "${total_left} GB can be reclaimed", label_st)
                 v.text(
                     "category-free",
-                    "${s.available_gb} GB available of ${TOTAL_DISK_GB} GB",
+                    "${fmt_bytes(s.available_gb * GIB)} available of ${fmt_bytes(s.disk_total_b[0])}",
                     muted_st
                 )
             }
@@ -2367,78 +3292,197 @@ priv fn category_page(s: State, mut v: ui.View<Msg>, t: ui.Theme, th: ui.tokens.
 }
 
 priv fn settings_page(s: State, mut v: ui.View<Msg>, t: ui.Theme, th: ui.tokens.Theme, accent: ui.Color) {
+    // Layout follows Kudu's Settings: a 2-column grid (gap 18, align start);
+    // first section spans the full width and its card is itself 2 columns
+    // (column-gap 26); section headings are tiny uppercase labels with an
+    // 8px gap; cards are radius 18 with 18x20 padding. Below 900pt the
+    // whole page collapses to one column (Kudu's @media rule).
+    let (sc, _compact) = layout_scale(mut v)
+    let win_w: f32 = v.width()
+    let two_col: bool = win_w >= 900.0
     let label_st = v.style(ui.Style {
-        color: .Some(t.text), font: ui.Font.sized(13.5, ui.FACE_MEDIUM)
+        color: .Some(t.text), font: ui.Font.sized(13.0 * sc, ui.FACE_SEMIBOLD)
     })
     let muted_st = v.style(ui.Style {
-        color: .Some(t.muted), font: ui.Font.sized(12.5, ui.FACE_REGULAR)
+        color: .Some(t.muted), font: ui.Font.sized(12.0 * sc, ui.FACE_REGULAR)
+    })
+    let head_st = v.style(ui.Style {
+        color: .Some(t.muted), font: ui.Font.sized(10.0, ui.FACE_MONO)
     })
     let pct: u64 = (s.volume * 100.0).to_u64()
-    let card = card_style(mut v, t, s.animate_transitions)
-    v.col("settings", ui.Box { gap: 16.0 }) { mut v =>
-        v.col("settings-appearance", ui.Box { style: card, pad: ui.Insets.all(16.0), gap: 12.0 }) { mut v =>
-            v.text("appearance-label", "Appearance", label_st)
-            ui.kit.segments(
-                mut v, "appearance-segments", ["System", "Light", "Dark"],
-                s.appearance_mode, 300.0, th, |i| { .SetAppearance(i) }
-            )
-            ui.kit.divider_h(mut v, "settings-div-1", th)
-            v.text("accent-label", "Accent color", label_st)
-            ui.kit.segments(
-                mut v, "accent-segments", ["Blue", "Purple", "Pink", "Orange"],
-                s.accent, 300.0, th, |i| { .PickAccent(i) }
-            )
-            ui.kit.divider_h(mut v, "settings-div-2", th)
-            ui.kit.switch(
-                mut v, "reduce-motion", "Reduce motion",
-                s.reduce_motion, .ToggleReduceMotion, th
-            )
-        }
-        v.col("settings-general", ui.Box { style: card, pad: ui.Insets.all(16.0), gap: 12.0 }) { mut v =>
-            v.text("name-label", "Computer name", label_st)
-            v.field(
-                "computer-name", "", s.name,
-                ui.FieldSpec { w: .Fixed(320.0), h: .Fixed(32.0) },
-                |move text| { .NameChanged(text) }
-            )
-            v.text("name-note", "Shown at the top of the sidebar.", muted_st)
-            ui.kit.divider_h(mut v, "settings-div-3", th)
-            ui.kit.switch(
-                mut v, "notifications", "Notifications",
-                s.notifications, .ToggleNotifications, th
-            )
-            ui.kit.divider_h(mut v, "settings-div-4", th)
-            ui.kit.switch(mut v, "sounds", "Sound effects", s.sounds, .ToggleSounds, th)
-            ui.kit.divider_h(mut v, "settings-div-5", th)
-            ui.kit.switch(
-                mut v, "animate-transitions", "Animate interface transitions",
-                s.animate_transitions, .ToggleAnimateTransitions, th
-            )
-            ui.kit.divider_h(mut v, "settings-div-6", th)
-            ui.kit.switch(
-                mut v, "launch-at-login", "Launch at login",
-                s.launch_at_login, .ToggleLaunchAtLogin, th
-            )
-            ui.kit.divider_h(mut v, "settings-div-7", th)
-            v.row("fda-row", ui.Box { align: .Center }) { mut v =>
-                v.text("fda-label", "Full Disk Access", label_st)
-                v.space()
-                v.text("fda-value", "Sample build: not requested", muted_st)
+    let card = v.style(ui.Style {
+        radius: 18.0, corners: .Squircle, bg: .Some(t.surface)
+        border_w: 1.0, border: .Some(t.border), clip_children: true
+        fade_enter: s.animate_transitions
+        enter_dy: if s.animate_transitions { 6.0 } else { 0.0 }
+        animate: s.animate_transitions
+    })
+    let card_pad = ui.Insets { left: 20.0 * sc, top: 18.0 * sc, right: 20.0 * sc, bottom: 18.0 * sc }
+    v.col("settings", ui.Box { gap: 18.0 * sc }) { mut v =>
+        // Section 1 (full width): LAB SETTINGS, inner 2 columns on wide windows.
+        v.col("settings-lab", ui.Box { gap: 8.0 }) { mut v =>
+            v.row("settings-lab-head", ui.Box { pad: ui.Insets { left: 2.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                v.text("lab-heading", "LAB SETTINGS", head_st)
             }
-            ui.kit.divider_h(mut v, "settings-div-8", th)
-            v.text("volume-label", "Volume", label_st)
-            v.row("volume-row", ui.Box { gap: 12.0, align: .Center }) { mut v =>
-                ui.kit.slider(
-                    mut v, "volume", "Volume", s.volume,
-                    ui.kit.SliderSpec { min: 0.0, max: 1.0, step: 0.0, width: 300.0 },
-                    th, |x| { .VolumeChanged(x) }
-                )
-                v.text("volume-pct", "${pct}%", muted_st)
+            v.col("settings-lab-card", ui.Box { style: card, pad: card_pad, gap: 12.0 }) { mut v =>
+                if two_col {
+                    v.row("settings-lab-cols", ui.Box { gap: 26.0 * sc, align: .Start }) { mut v =>
+                        v.col("settings-lab-left", ui.Box { w: .Fill, gap: 12.0 }) { mut v =>
+                            v.text("appearance-label", "Appearance", label_st)
+                            ui.kit.segments(
+                                mut v, "appearance-segments", ["System", "Light", "Dark"],
+                                s.appearance_mode, 300.0, th, |i| { .SetAppearance(i) }
+                            )
+                            ui.kit.divider_h(mut v, "settings-div-1", th)
+                            v.text("accent-label", "Accent color", label_st)
+                            ui.kit.segments(
+                                mut v, "accent-segments", ["Blood", "Purple", "Pink", "Orange"],
+                                s.accent, 300.0, th, |i| { .PickAccent(i) }
+                            )
+                        }
+                        v.col("settings-lab-right", ui.Box { w: .Fill, gap: 12.0 }) { mut v =>
+                            v.text("name-label", "Computer name", label_st)
+                            v.field(
+                                "computer-name", "", s.name,
+                                ui.FieldSpec { w: .Fixed(320.0), h: .Fixed(32.0) },
+                                |move text| { .NameChanged(text) }
+                            )
+                            v.text("name-note", "Shown at the top of the sidebar.", muted_st)
+                            ui.kit.divider_h(mut v, "settings-div-3", th)
+                            v.text("volume-label", "Volume", label_st)
+                            v.row("volume-row", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                                ui.kit.slider(
+                                    mut v, "volume", "Volume", s.volume,
+                                    ui.kit.SliderSpec { min: 0.0, max: 1.0, step: 0.0, width: 300.0 },
+                                    th, |x| { .VolumeChanged(x) }
+                                )
+                                v.text("volume-pct", "${pct}%", muted_st)
+                            }
+                        }
+                    }
+                } else {
+                    v.text("appearance-label", "Appearance", label_st)
+                    ui.kit.segments(
+                        mut v, "appearance-segments", ["System", "Light", "Dark"],
+                        s.appearance_mode, 300.0, th, |i| { .SetAppearance(i) }
+                    )
+                    ui.kit.divider_h(mut v, "settings-div-1", th)
+                    v.text("accent-label", "Accent color", label_st)
+                    ui.kit.segments(
+                        mut v, "accent-segments", ["Blood", "Purple", "Pink", "Orange"],
+                        s.accent, 300.0, th, |i| { .PickAccent(i) }
+                    )
+                    ui.kit.divider_h(mut v, "settings-div-3", th)
+                    v.text("name-label", "Computer name", label_st)
+                    v.field(
+                        "computer-name", "", s.name,
+                        ui.FieldSpec { w: .Fixed(320.0), h: .Fixed(32.0) },
+                        |move text| { .NameChanged(text) }
+                    )
+                    v.text("name-note", "Shown at the top of the sidebar.", muted_st)
+                    ui.kit.divider_h(mut v, "settings-div-4", th)
+                    v.text("volume-label", "Volume", label_st)
+                    v.row("volume-row", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                        ui.kit.slider(
+                            mut v, "volume", "Volume", s.volume,
+                            ui.kit.SliderSpec { min: 0.0, max: 1.0, step: 0.0, width: 300.0 },
+                            th, |x| { .VolumeChanged(x) }
+                        )
+                        v.text("volume-pct", "${pct}%", muted_st)
+                    }
+                }
+            }
+        }
+        // Sections 2+3: side by side on wide windows, stacked when narrow.
+        if two_col {
+            v.row("settings-grid", ui.Box { gap: 18.0 * sc, align: .Start }) { mut v =>
+                v.col("settings-behavior", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+                    v.row("settings-behavior-head", ui.Box { pad: ui.Insets { left: 2.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                        v.text("behavior-heading", "BEHAVIOR", head_st)
+                    }
+                    v.col("settings-behavior-card", ui.Box { style: card, pad: card_pad, gap: 12.0 }) { mut v =>
+                        ui.kit.switch(
+                            mut v, "reduce-motion", "Reduce motion",
+                            s.reduce_motion, .ToggleReduceMotion, th
+                        )
+                        ui.kit.divider_h(mut v, "settings-div-2", th)
+                        ui.kit.switch(
+                            mut v, "animate-transitions", "Animate interface transitions",
+                            s.animate_transitions, .ToggleAnimateTransitions, th
+                        )
+                        ui.kit.divider_h(mut v, "settings-div-6", th)
+                        ui.kit.switch(
+                            mut v, "launch-at-login", "Launch at login",
+                            s.launch_at_login, .ToggleLaunchAtLogin, th
+                        )
+                    }
+                }
+                v.col("settings-access", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+                    v.row("settings-access-head", ui.Box { pad: ui.Insets { left: 2.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                        v.text("access-heading", "ACCESS & ALERTS", head_st)
+                    }
+                    v.col("settings-access-card", ui.Box { style: card, pad: card_pad, gap: 12.0 }) { mut v =>
+                        ui.kit.switch(
+                            mut v, "notifications", "Notifications",
+                            s.notifications, .ToggleNotifications, th
+                        )
+                        ui.kit.divider_h(mut v, "settings-div-5", th)
+                        ui.kit.switch(mut v, "sounds", "Sound effects", s.sounds, .ToggleSounds, th)
+                        ui.kit.divider_h(mut v, "settings-div-7", th)
+                        v.row("fda-row", ui.Box { align: .Center }) { mut v =>
+                            v.text("fda-label", "Full Disk Access", label_st)
+                            v.space()
+                            v.text("fda-value", "Sample build: not requested", muted_st)
+                        }
+                    }
+                }
+            }
+        } else {
+            v.col("settings-behavior", ui.Box { gap: 8.0 }) { mut v =>
+                v.row("settings-behavior-head", ui.Box { pad: ui.Insets { left: 2.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                    v.text("behavior-heading", "BEHAVIOR", head_st)
+                }
+                v.col("settings-behavior-card", ui.Box { style: card, pad: card_pad, gap: 12.0 }) { mut v =>
+                    ui.kit.switch(
+                        mut v, "reduce-motion", "Reduce motion",
+                        s.reduce_motion, .ToggleReduceMotion, th
+                    )
+                    ui.kit.divider_h(mut v, "settings-div-2", th)
+                    ui.kit.switch(
+                        mut v, "animate-transitions", "Animate interface transitions",
+                        s.animate_transitions, .ToggleAnimateTransitions, th
+                    )
+                    ui.kit.divider_h(mut v, "settings-div-6", th)
+                    ui.kit.switch(
+                        mut v, "launch-at-login", "Launch at login",
+                        s.launch_at_login, .ToggleLaunchAtLogin, th
+                    )
+                }
+            }
+            v.col("settings-access", ui.Box { gap: 8.0 }) { mut v =>
+                v.row("settings-access-head", ui.Box { pad: ui.Insets { left: 2.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                    v.text("access-heading", "ACCESS & ALERTS", head_st)
+                }
+                v.col("settings-access-card", ui.Box { style: card, pad: card_pad, gap: 12.0 }) { mut v =>
+                    ui.kit.switch(
+                        mut v, "notifications", "Notifications",
+                        s.notifications, .ToggleNotifications, th
+                    )
+                    ui.kit.divider_h(mut v, "settings-div-5", th)
+                    ui.kit.switch(mut v, "sounds", "Sound effects", s.sounds, .ToggleSounds, th)
+                    ui.kit.divider_h(mut v, "settings-div-7", th)
+                    v.row("fda-row", ui.Box { align: .Center }) { mut v =>
+                        v.text("fda-label", "Full Disk Access", label_st)
+                        v.space()
+                        v.text("fda-value", "Sample build: not requested", muted_st)
+                    }
+                }
             }
         }
         let _ = accent
     }
 }
+
 
 priv fn toolbar(s: State, mut v: ui.View<Msg>, t: ui.Theme, th: ui.tokens.Theme) {
     let brand_st = v.style(ui.Style {
@@ -2541,11 +3585,7 @@ priv fn finder_dialog(s: State, mut v: ui.View<Msg>, t: ui.Theme, th: ui.tokens.
                             })
                             v.row_ix(i, ui.Box { style: row_st, gap: 10.0, align: .Center }) { mut v =>
                                 v.on_click(.FinderSelect(p))
-                                v.icon(
-                                    "finder-icon-${i}", page_icon(p),
-                                    ui.Size { w: 18.0, h: 18.0 },
-                                    ui.IconSpec { tint: .Color { color: page_icon_color(p) } }
-                                )
+                                blood_icon(mut v, "finder-icon-${i}", page_kind(p), 18.0, page_icon_color(p))
                                 v.text("finder-title", title, label_st)
                                 v.space()
                                 if selected {
@@ -2596,8 +3636,11 @@ fn draw(s: State, mut v: ui.View<Msg>) {
 }
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost, ui.desktop.Host.Live } {
-        ui.run("PureMac", 940.0, 660.0, State {}, draw, on)
+    provide { ui.WindowHost, ui.desktop.Host.Live, std.sys.SystemProcess } {
+        let s = State {}
+        load_disk_facts(mut s)
+        load_protection_facts(mut s)
+        ui.run("BlooClean", 940.0, 660.0, move s, draw, on)
     }
 }
 
@@ -2684,11 +3727,12 @@ test "cleanup adds reclaimed space exactly once" {
     let s = State {}
     apply(mut s, .ToggleCleanPick(0))
     apply(mut s, .ToggleCleanPick(1))
+    let before: u64 = s.available_gb
     apply(mut s, .CleanSelected)
     assert s.clean_done[1]
-    assert s.available_gb == 96 + 2
+    assert s.available_gb == before + 2
     apply(mut s, .CleanSelected)
-    assert s.available_gb == 96 + 2
+    assert s.available_gb == before + 2
 }
 
 test "free memory drops usage and refresh cycles values" {
@@ -2734,4 +3778,147 @@ test "space selection and duplicate removal update state" {
     apply(mut s, .RemoveDupes)
     assert s.dupe_removed[1]
     assert !s.dupe_removed[0]
+}
+
+test "disk sizes format like df -h and parse live output" {
+    assert fmt_bytes(510480666624u64) == "476 GB"
+    assert fmt_bytes(1024192733184u64) == "954 GB"
+    assert fmt_bytes(1020702720u64) == "974 MB"
+    assert fmt_bytes(685195264u64) == "654 MB"
+    let nums = last_n("Filesystem 1B-blocks Used Avail\n510480666624 56482910208 449866362880\n", 3)
+    assert nums.len() == 3u64
+    assert nums[0] == 510480666624u64 && nums[1] == 56482910208u64 && nums[2] == 449866362880u64
+    let s = State {}
+    assert s.disk_total_b[0] == 510480666624u64
+    assert s.disk_free_b[1] == 347867828224u64
+    assert s.disk_mounted[2] == false
+    assert s.available_gb == 419
+}
+
+test "protection adapts to macOS, Linux and Windows with library icons" {
+    let plats: [Platform; 3] = [.MacOs, .Linux, .Windows]
+    assert current_platform() == .MacOs || current_platform() == .Linux || current_platform() == .Windows
+    for p in plats {
+        assert platform_name(p).len() > 0u64
+        assert platform_icon(p) == "house.fill" || platform_icon(p) == "terminal.fill" || platform_icon(p) == "rectangle.split.2x1.fill"
+        assert protection_desc(p).len() > 0u64
+        assert browser_primary_label(p).len() > 0u64
+        assert browser_note(p).len() > 0u64
+        assert browser_guide_url(p, 0).len() > 0u64
+        assert browser_guide_url(p, 1) == "https://support.google.com/chrome"
+        for i in 0..5u64 {
+            assert protection_check_label(p, i).len() > 0u64
+            assert protection_check_default(p, i).len() > 0u64
+        }
+        for i in 0..4u64 {
+            assert permission_label(p, i).len() > 0u64
+            assert permission_icon(i).len() > 0u64
+        }
+    }
+    assert protection_check_label(.MacOs, 0) == "Gatekeeper"
+    assert protection_check_label(.Linux, 2) == "Disk encryption (LUKS)"
+    assert protection_check_label(.Windows, 0) == "Microsoft Defender"
+    assert permission_label(.MacOs, 0) == "Full Disk Access"
+    assert permission_label(.Linux, 0) == "Home folder"
+    assert permission_label(.Windows, 0) == "File system"
+    assert platform_icon(.MacOs) == "house.fill"
+    assert platform_icon(.Linux) == "terminal.fill"
+    assert platform_icon(.Windows) == "rectangle.split.2x1.fill"
+}
+
+test "protect all guards every safeguard" {
+    let s = State {}
+    assert !check_ok("Unknown")
+    assert !check_ok("Disabled")
+    assert check_ok("Active")
+    apply(mut s, .ProtectAll)
+    assert s.protection_protected
+    assert s.protection_done
+    for i in 0..5u64 {
+        assert check_ok(check_value(s, i))
+    }
+}
+
+test "protection uses ui library icon names" {
+    // Names present in ui/ui_icons.h k_ui_icon_map, used through v.icon.
+    let lib: [str; 11] = [
+        "checkmark.circle.fill", "exclamationmark.triangle", "person.fill",
+        "folder.fill", "pin.fill", "eye", "message.fill", "globe",
+        "house.fill", "terminal.fill", "rectangle.split.2x1.fill"
+    ]
+    let plats: [Platform; 3] = [.MacOs, .Linux, .Windows]
+    for p in plats {
+        let found: bool = false
+        for name in lib {
+            if platform_icon(p) == name { found = true }
+        }
+        assert found
+    }
+    for i in 0..4u64 {
+        let found: bool = false
+        for name in lib {
+            if permission_icon(i) == name { found = true }
+        }
+        assert found
+    }
+}
+
+test "load_protection_facts fills the five Linux checks" {
+    provide { std.sys.SystemProcess } {
+        let s = State {}
+        load_protection_facts(mut s)
+        if current_platform() == .Linux {
+            for i in 0..5u64 {
+                assert s.check_status[i].len() > 0u64
+            }
+        } else {
+            assert s.check_status[0].len() == 0u64
+        }
+    }
+}
+
+test "load_disk_facts reads the real system sizes" {
+    provide { std.sys.SystemProcess } {
+        let s = State {}
+        load_disk_facts(mut s)
+        assert s.disk_total_b[0] > 0u64 && s.disk_total_b[1] > 0u64 && s.disk_total_b[2] > 0u64 && s.disk_total_b[3] > 0u64
+        assert s.disk_mounted[0] && s.disk_mounted[1] && !s.disk_mounted[2] && s.disk_mounted[3]
+        assert s.disk_free_b[0] > 0u64 && s.disk_free_b[1] > 0u64 && s.disk_free_b[3] > 0u64
+        assert s.available_gb > 0u64
+    }
+}
+
+test "move_fluid simulates the droplet field deterministically" {
+    let a = droplet_field()
+    let b = droplet_field()
+    assert a.len() == 2048u64
+    assert a[0].x == b[0].x && a[5].vy == b[5].vy
+    let hand = Hand { x: 138.0, y: 100.0, active: true }
+    move_fluid(mut a, hand, 0.0, 0.016)
+    move_fluid(mut b, hand, 0.0, 0.016)
+    assert a[3].x == b[3].x && a[9].y == b[9].y
+    for p in a {
+        assert p.x >= 0.0 && p.x <= FLUID_W && p.y >= 0.0 && p.y <= FLUID_H
+    }
+    assert FLUID_LAYERS * 256u64 == a.len()
+}
+
+test "share_momentum equalizes velocities inside the radius" {
+    let drops: Vec<Particle> = Vec.new()
+    drops.push(Particle { x: 10.0, y: 10.0, vx: 10.0, vy: 0.0 })
+    drops.push(Particle { x: 14.0, y: 10.0, vx: 20.0, vy: 0.0 })
+    share_momentum(mut drops, 30.0)
+    assert drops[0].vx == 15.0 && drops[1].vx == 15.0
+}
+
+test "every blood vector icon draws strokes within canvas limits" {
+    for kind in 0..22u64 {
+        let c = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 24.0, 24.0), 0u64)
+        draw_blood_icon(mut c, kind, 24.0, blood_red())
+        assert ui.canvas.Ctx.len(c) + ui.canvas.Ctx.tri_len(c) > 0u64
+        assert ui.canvas.Ctx.dropped(c) == 0u64
+    }
+    for p in PAGES {
+        assert page_kind(p) < 22u64
+    }
 }
